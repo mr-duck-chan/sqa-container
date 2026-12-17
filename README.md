@@ -10,11 +10,52 @@ Cada proyecto tendrá un único contenedor Docker persistente. Todos sus
 analizadores compartirán ese contenedor entre ejecuciones para reutilizar
 dependencias y cachés sin arrancar un contenedor por cada cambio.
 
+El runtime OCI predeterminado de SQA será `youki`. El orquestador lo solicitará
+al crear cada laboratorio (equivalente a `docker run --runtime youki`) sin
+cambiar el runtime predeterminado de Docker para otros contenedores.
+[Youki](https://youki-dev.github.io/youki/user/basic_usage.html) debe estar
+registrado en el daemon de Docker. En macOS con Colima, esto se configura
+dentro de la máquina virtual Linux.
+
 Rust hará una copia inicial del código en un volumen Docker del proyecto.
 Después copiará solo los archivos nuevos o modificados y reflejará los
 renombrados y las eliminaciones. La sincronización será unidireccional,
 del host al volumen. Los analizadores trabajarán sobre la copia sin acceso
 directo al directorio de trabajo del agente.
+
+## Instalar youki en Colima (ARM64)
+
+Desde macOS, entra en la VM con `colima ssh`. Para una instalación nueva,
+ejecuta dentro de la VM estos comandos con el [binario oficial de youki 0.8.0](https://github.com/youki-dev/youki/releases/tag/v0.8.0).
+
+```sh
+(
+  set -eu
+  test "$(uname -m)" = aarch64
+  test ! -e /usr/local/bin/youki
+  cd "$(mktemp -d)"
+  curl -fLsS https://github.com/youki-dev/youki/releases/download/v0.8.0/youki-0.8.0-aarch64-musl.tar.gz -o youki.tar.gz
+  echo "b662e71d342e2e9d6e4ce385d15bc068743b39d112deb9c248fdbf6b91e13ee9  youki.tar.gz" | sha256sum -c -
+  tar xzf youki.tar.gz youki
+  sudo install -m 0755 youki /usr/local/bin/youki
+  /usr/local/bin/youki --version
+)
+```
+
+Vuelve a macOS con `exit`. En `~/.colima/default/colima.yaml`, sustituye
+`docker: {}` por el bloque siguiente. Si ya hay opciones de Docker, conserva
+las existentes y añade la entrada de youki.
+
+```yaml
+docker:
+  runtimes:
+    youki:
+      path: /usr/local/bin/youki
+```
+
+En una instalación nueva, aplica el perfil con `colima restart` cuando puedas
+interrumpir los contenedores activos. Para comprobar el runtime una vez registrado,
+ejecuta en macOS `docker run --rm --runtime youki node:22-bookworm-slim node --version`.
 
 ## Cola de trabajos
 

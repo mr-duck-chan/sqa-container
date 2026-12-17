@@ -72,27 +72,13 @@ fn manifest(root: &Path) -> Result<Vec<Entry>> {
 impl DockerManager {
     /// Refresh only the live workspace in an already running laboratory.
     pub async fn sync(&self) -> Result<SyncReport> {
-        let container = self
-            .status()
-            .await?
-            .ok_or("laboratorio ausente, ejecuta start")?;
-        if container.state.and_then(|s| s.running) != Some(true) {
-            return Err("laboratorio detenido, ejecuta start".into());
-        }
-        let volume = format!("{}-data", self.name);
-        if !matches!(container.mounts.as_deref(), Some([m])
-            if m.typ.as_deref() == Some("volume")
-            && m.name.as_ref() == Some(&volume)
-            && m.destination.as_deref() == Some("/workspace"))
-        {
-            return Err("el laboratorio no tiene el volumen aislado esperado".into());
-        }
+        let id = self.live_container_id().await?;
         let files = manifest(&self.root)?;
         let header = serde_json::to_vec(&files)?;
         let exec = self
             .docker
             .create_exec(
-                &container.id.ok_or("contenedor sin ID")?,
+                &id,
                 CreateExecOptions {
                     attach_stdin: Some(true),
                     attach_stdout: Some(true),
@@ -154,7 +140,7 @@ async fn response(
             return Ok(bytes);
         }
     }
-    Err("sin respuesta del laboratorio, comprueba si hay otro sync activo".into())
+    Err("sin respuesta del laboratorio, comprueba si hay un trabajo u otro sync activo".into())
 }
 
 #[test]

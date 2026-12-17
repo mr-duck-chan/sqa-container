@@ -1,3 +1,5 @@
+mod exec;
+pub use exec::Output;
 mod sync;
 pub use sync::SyncReport;
 mod node;
@@ -61,6 +63,25 @@ impl DockerManager {
             return Err(format!("{} ya existe y no pertenece al proyecto", self.name).into());
         }
         Ok(Some(container))
+    }
+
+    async fn live_container_id(&self) -> Result<String> {
+        let container = self
+            .status()
+            .await?
+            .ok_or("laboratorio ausente, ejecuta start")?;
+        if container.state.and_then(|s| s.running) != Some(true) {
+            return Err("laboratorio detenido, ejecuta start".into());
+        }
+        let volume = format!("{}-data", self.name);
+        if !matches!(container.mounts.as_deref(), Some([m])
+            if m.typ.as_deref() == Some("volume")
+            && m.name.as_ref() == Some(&volume)
+            && m.destination.as_deref() == Some("/workspace"))
+        {
+            return Err("el laboratorio no tiene el volumen aislado esperado".into());
+        }
+        container.id.ok_or_else(|| "contenedor sin ID".into())
     }
 
     async fn ensure_image(&self, image: &str, tag: &str) -> Result<ImageInspect> {

@@ -1,19 +1,64 @@
-use sqa_container::docker::{DockerManager, Result};
-use std::{env, path::PathBuf};
+use sqa_container::{
+    Executor, Job, Source,
+    docker::{DockerManager, Output, Result},
+};
+use std::{
+    env,
+    ffi::OsString,
+    io::{self, Write},
+    num::NonZeroUsize,
+    path::Path,
+    process::ExitCode,
+};
+
+const USAGE: &str = "uso: sqa-container <start|stop|status|sync> [directorio] o sqa-container run [directorio] -- programa [args...]";
+
+fn run_args(args: &[OsString]) -> Result<(&Path, Job)> {
+    let (project, command) = match args {
+        [sep, rest @ ..] if sep == "--" => (Path::new("."), rest),
+        [dir, sep, rest @ ..] if sep == "--" => (Path::new(dir), rest),
+        _ => return Err(USAGE.into()),
+    };
+    let (program, args) = command.split_first().ok_or(USAGE)?;
+    let text = |s: &OsString| s.to_str().map(str::to_owned).ok_or("argumento sin UTF-8");
+    Ok((
+        project,
+        Job {
+            source: Source::OnDemand,
+            program: text(program)?,
+            args: args
+                .iter()
+                .map(text)
+                .collect::<std::result::Result<_, _>>()?,
+            background: false,
+        },
+    ))
+}
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
-    let mut args = env::args_os().skip(1);
-    let action = args.next();
-    let project = PathBuf::from(args.next().unwrap_or_else(|| ".".into()));
-    let Some(command @ ("start" | "stop" | "status" | "sync")) = action
-        .as_deref()
-        .and_then(|s| s.to_str())
-        .filter(|_| args.next().is_none())
-    else {
-        return Err("uso: sqa-container <start|stop|status|sync> [directorio]".into());
-    };
-    let manager = DockerManager::connect(&project).await?;
+async fn main() -> Result<ExitCode> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let (action, args) = args.split_first().ok_or(USAGE)?;
+    let command = action.to_str().ok_or(USAGE)?;
+    if command == "run" {
+        let (project, job) = run_args(args)?;
+        let manager = DockerManager::connect(project).await?;
+        let mut executor = Executor::new(&manager, NonZeroUsize::MIN);
+        executor.enqueue(job)?;
+        let mut results = executor
+            .run(|_, output| match output {
+                Output::Stdout(bytes) => io::stdout().write_all(bytes),
+                Output::Stderr(bytes) => io::stderr().write_all(bytes),
+            })
+            .await;
+        let (_, code) = results.pop().ok_or("trabajo sin resultado")?;
+        return Ok(ExitCode::from(code?));
+    }
+    if args.len() > 1 || !matches!(command, "start" | "stop" | "status" | "sync") {
+        return Err(USAGE.into());
+    }
+    let project = args.first().map(Path::new).unwrap_or(Path::new("."));
+    let manager = DockerManager::connect(project).await?;
     match command {
         "start" => manager.start().await?,
         "stop" => manager.stop().await?,
@@ -33,5 +78,16 @@ async fn main() -> Result<()> {
         manager.name(),
         status.as_deref().unwrap_or("ausente")
     );
-    Ok(())
+    Ok(ExitCode::SUCCESS)
+}
+
+#[test]
+fn run_preserves_arguments_and_requires_a_program() {
+    let args = ["--", "node", "-e", "a b", "", "$(echo hello)"].map(OsString::from);
+    let (path, job) = run_args(&args).unwrap();
+    assert_eq!(path, Path::new("."));
+    assert_eq!(job.program, "node");
+    assert_eq!(job.args, ["-e", "a b", "", "$(echo hello)"]);
+    assert!(run_args(&args[..1]).is_err());
+    assert!(run_args(&args[1..]).is_err());
 }

@@ -1,0 +1,147 @@
+use sqa_container::{
+    Executor, Job, Source,
+    docker::{DockerManager, Result},
+};
+use std::{
+    fs,
+    num::NonZeroUsize,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn run(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_sqa-container"))
+        .arg("run")
+        .arg(root)
+        .arg("--")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn job(source: Source, code: &str) -> Job {
+    Job {
+        program: "node".into(),
+        args: vec!["-e".into(), code.into()],
+        source,
+        background: false,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Docker with youki"]
+async fn executes_inside_a_disposable_lab() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "sqa-exec-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    fs::create_dir(&root)?;
+    fs::write(root.join(".nvmrc"), "22")?;
+    fs::write(root.join("input"), "original")?;
+    let manager = DockerManager::connect(&root).await?;
+    assert!(manager.status().await?.is_none());
+    let volume = format!("{}-data", manager.name());
+    assert!(
+        !Command::new("docker")
+            .args(["volume", "inspect", &volume])
+            .output()?
+            .status
+            .success()
+    );
+    manager.start().await?;
+    let id = manager.status().await?.unwrap().id.unwrap();
+    let result = tokio::spawn(check_jobs(manager, root.clone())).await;
+    fs::remove_dir_all(&root)?;
+    assert!(
+        Command::new("docker")
+            .args(["rm", "-f", &id])
+            .status()?
+            .success()
+    );
+    assert!(
+        Command::new("docker")
+            .args(["volume", "rm", &volume])
+            .status()?
+            .success()
+    );
+    result?
+}
+
+async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<()> {
+    assert_eq!(run(&root, &["true"]).status.code(), Some(125));
+    manager.sync().await?;
+    let output = run(
+        &root,
+        &[
+            "node",
+            "-e",
+            r#"
+            const fs = require('fs');
+            process.stdout.write(process.cwd() + ':' + fs.readFileSync('input') + ':' + process.argv[1]);
+            fs.writeFileSync('input', 'modified');
+            process.stderr.write('diagnostic');
+            process.exitCode = 42;
+        "#,
+            "a b; $(echo unsafe)",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(42), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"/workspace/live:original:a b; $(echo unsafe)"
+    );
+    assert_eq!(output.stderr, b"diagnostic");
+    assert_eq!(fs::read_to_string(root.join("input"))?, "original");
+    assert_eq!(run(&root, &["cat", "input"]).stdout, b"modified");
+    assert_eq!(
+        run(&root, &["missing-sqa-program"]).status.code(),
+        Some(127)
+    );
+
+    // A second process cannot take the exclusive workspace lock during a job.
+    assert_eq!(
+        run(&root, &["flock", "-n", "-E", "73", "/workspace", "true"])
+            .status
+            .code(),
+        Some(73)
+    );
+    manager.sync().await?;
+    assert_eq!(run(&root, &["cat", "input"]).stdout, b"original");
+    let output = run(
+        &root,
+        &[
+            "node",
+            "-e",
+            "process.stdout.write(Buffer.alloc(131072, 255))",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.len(), 131072);
+    assert!(output.stdout.iter().all(|b| *b == 255));
+
+    let mut executor = Executor::new(&manager, NonZeroUsize::new(2).unwrap());
+    assert!(
+        executor
+            .enqueue(job(Source::Commit { sha: "abc".into() }, "process.exit(0)"))
+            .is_err()
+    );
+    executor.enqueue(job(Source::Continuous { generation: 1 }, "process.exit(5)"))?;
+    executor.enqueue(job(Source::OnDemand, "process.exit(0)"))?;
+    let mut last = job(Source::OnDemand, "process.exit(7)");
+    last.background = true;
+    executor.enqueue(last)?;
+    let results = executor.run(|_, _| Ok(())).await;
+    let mut codes = results
+        .into_iter()
+        .map(|(_, code)| code)
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(codes.pop(), Some(7));
+    codes.sort();
+    assert_eq!(codes, [0, 5]);
+    manager.stop().await?;
+    assert!(!run(&root, &["true"]).status.success());
+    Ok(())
+}

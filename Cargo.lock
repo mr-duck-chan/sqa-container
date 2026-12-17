@@ -829,6 +829,7 @@ dependencies = [
 name = "sqa-container"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "sqa-core",
  "sqa-docker",
  "tokio",

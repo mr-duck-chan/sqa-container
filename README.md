@@ -7,6 +7,7 @@ Con Docker activo y `youki` registrado, ejecuta desde este repositorio:
 ```sh
 cargo run -- start /ruta/al/proyecto
 cargo run -- sync /ruta/al/proyecto
+cargo run -- run /ruta/al/proyecto -- node --version
 cargo run -- status /ruta/al/proyecto
 cargo run -- stop /ruta/al/proyecto
 ```
@@ -32,8 +33,29 @@ otros secretos del proyecto mediante `.gitignore` antes de sincronizar.
 El host es la fuente de los cambios. SQA restaura los archivos gestionados
 que se modifiquen en el laboratorio y solo elimina los que copió previamente.
 Conserva los archivos generados allí y avisa si hay un conflicto de nombres.
-Cada volumen admite una sincronización a la vez. Espera a que termine antes
-de ejecutar análisis, ya que el lote se aplica archivo por archivo.
+Cada volumen admite una sincronización a la vez. Si un trabajo está en curso,
+`sync` falla sin modificar el laboratorio. Vuelve a intentarlo cuando termine.
+
+### Ejecutar trabajos
+
+Usa `run [directorio] -- programa [argumentos...]` después de `start` y `sync`.
+Por ejemplo, para ejecutar las pruebas integradas de Node en la copia actual:
+
+```sh
+cargo run -- run /ruta/al/proyecto -- node --test
+```
+
+El comando se ejecuta en `/workspace/live` con los argumentos literales,
+transmite stdout y stderr por separado y devuelve el código de salida.
+Si hay una sincronización en curso, espera a que termine. Los cambios del
+host posteriores al último `sync` requieren otra sincronización explícita.
+Los trabajos comparten el volumen y pueden modificar la copia. Instala
+las dependencias necesarias dentro del laboratorio antes de correr las pruebas.
+
+La biblioteca expone `Executor` para procesar lotes de trabajos bajo demanda
+y continuos con el límite de concurrencia del scheduler. Cada invocación de
+la CLI tiene su propio scheduler. Los trabajos por SHA se rechazan hasta
+que exista una copia aislada del commit.
 
 SQA busca la versión de Node en este orden:
 
@@ -55,9 +77,9 @@ existente para evitar perder datos.
 
 | Paquete | Ubicación | Responsabilidad |
 | --- | --- | --- |
-| `sqa-container` | `src/` | CLI y API pública de la biblioteca. |
+| `sqa-container` | `src/` | CLI, Executor y API pública de la biblioteca. |
 | `sqa-core` | `crates/sqa-core/` | Trabajos, prioridades, cola y límites de concurrencia. |
-| `sqa-docker` | `crates/sqa-docker/` | Contenedor, imagen de Node y sincronización del código. |
+| `sqa-docker` | `crates/sqa-docker/` | Contenedor, imagen de Node, sincronización y ejecución de procesos. |
 
 La raíz conserva los imports `sqa_container::Scheduler` y
 `sqa_container::docker::DockerManager`. Los tres paquetes comparten `Cargo.lock`.
@@ -132,8 +154,7 @@ de llegada dentro de cada nivel.
 | P3 | Cualquier origen con `background: true` | Aplica la regla de su origen dentro de P3. |
 
 La generación es un contador creciente de cambios del proyecto. La cola solo
-ordena trabajos pendientes. Al reiniciar el proceso se pierden. La ejecución
-de los trabajos dentro del laboratorio aún está pendiente.
+ordena trabajos pendientes. Al reiniciar el proceso se pierden.
 
 ## Scheduler
 
@@ -151,9 +172,13 @@ solo cupo tendrá que esperar porque el scheduler no interrumpe procesos.
 
 ## Pruebas
 
-Para probar la sincronización con Docker y youki, ejecuta
-`cargo build && sh tests/workspace-sync.sh`. La prueba crea un laboratorio
+Las pruebas de integración requieren Docker y youki. Cada una crea un laboratorio
 temporal de Node 22 y limpia el contenedor y su volumen al terminar.
+
+```sh
+cargo build && sh tests/workspace-sync.sh
+cargo test --test executor -- --ignored
+```
 
 Usamos `rstest` para parametrizar las pruebas de la cola. Cargo lo descarga
 como dependencia de desarrollo. Para ejecutar las pruebas con Nextest en macOS:

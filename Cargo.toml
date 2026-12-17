@@ -16,6 +16,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+futures-util = "0.3.34"
 sqa-core = { path = "crates/sqa-core" }
 sqa-docker = { path = "crates/sqa-docker" }
 tokio = { version = "1.54.2", features = ["macros", "rt"] }

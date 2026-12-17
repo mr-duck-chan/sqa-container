@@ -16,6 +16,11 @@ pub struct RunningJob {
 }
 
 impl RunningJob {
+    /// Release the slot and return the job for its result.
+    pub fn finish(self) -> Job {
+        self.job
+    }
+
     pub fn job(&self) -> &Job {
         &self.job
     }

@@ -1,3 +1,5 @@
+mod sync;
+pub use sync::SyncReport;
 mod node;
 
 use crate::node::NodeImage;

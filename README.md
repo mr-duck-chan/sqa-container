@@ -6,6 +6,7 @@ Con Docker activo y `youki` registrado, ejecuta desde este repositorio:
 
 ```sh
 cargo run -- start /ruta/al/proyecto
+cargo run -- sync /ruta/al/proyecto
 cargo run -- status /ruta/al/proyecto
 cargo run -- stop /ruta/al/proyecto
 ```
@@ -14,7 +15,25 @@ Si omites la ruta se usa el directorio actual. Bollard se conecta al motor
 Docker y solicita `youki` explícitamente. Si falta, el arranque falla.
 `start` crea o reutiliza un contenedor por ruta canónica con límites de
 1 CPU y 2 GiB de RAM. Docker monta un volumen propio en `/workspace`.
-`stop` conserva el contenedor y sus datos. El código del host aún no se copia.
+`stop` conserva el contenedor y sus datos.
+
+### Sincronizar el código
+
+Con el laboratorio activo, ejecuta `sync` para copiar el estado actual del
+proyecto a `/workspace/live`, incluidos los cambios sin commit. Repite el
+comando tras editar. Cada ejecución lee los archivos y compara sus huellas
+SHA-256 y permisos de ejecución. Solo transfiere el contenido nuevo o
+modificado. Un renombrado cuenta como una copia y una eliminación.
+
+SQA respeta `.gitignore` y omite enlaces simbólicos, `node_modules`, `.git`,
+`.beads`, `.codegraph`, `.env`, `.env.*`, `.npmrc`, `.ssh` y `.aws`. Excluye
+otros secretos del proyecto mediante `.gitignore` antes de sincronizar.
+
+El host es la fuente de los cambios. SQA restaura los archivos gestionados
+que se modifiquen en el laboratorio y solo elimina los que copió previamente.
+Conserva los archivos generados allí y avisa si hay un conflicto de nombres.
+Cada volumen admite una sincronización a la vez. Espera a que termine antes
+de ejecutar análisis, ya que el lote se aplica archivo por archivo.
 
 SQA busca la versión de Node en este orden:
 
@@ -38,7 +57,7 @@ existente para evitar perder datos.
 | --- | --- | --- |
 | `sqa-container` | `src/` | CLI y API pública de la biblioteca. |
 | `sqa-core` | `crates/sqa-core/` | Trabajos, prioridades, cola y límites de concurrencia. |
-| `sqa-docker` | `crates/sqa-docker/` | Gestión del contenedor y selección de la imagen de Node. |
+| `sqa-docker` | `crates/sqa-docker/` | Contenedor, imagen de Node y sincronización del código. |
 
 La raíz conserva los imports `sqa_container::Scheduler` y
 `sqa_container::docker::DockerManager`. Los tres paquetes comparten `Cargo.lock`.
@@ -60,11 +79,9 @@ cambiar el runtime predeterminado de Docker para otros contenedores.
 registrado en el daemon de Docker. En macOS con Colima, esto se configura
 dentro de la máquina virtual Linux.
 
-Rust hará una copia inicial del código en un volumen Docker del proyecto.
-Después copiará solo los archivos nuevos o modificados y reflejará los
-renombrados y las eliminaciones. La sincronización será unidireccional,
-del host al volumen. Los analizadores trabajarán sobre la copia sin acceso
-directo al directorio de trabajo del agente.
+Rust envía el inventario por Bollard a un proceso de Node dentro del
+contenedor. El proceso solicita los archivos que necesita, los prepara en
+un directorio temporal y mantiene el registro en `/workspace/.sqa-live.json`.
 
 ## Instalar youki en Colima (ARM64)
 
@@ -133,6 +150,10 @@ Si luego llega una solicitud P0–P2, puede usar otro cupo disponible. Con un
 solo cupo tendrá que esperar porque el scheduler no interrumpe procesos.
 
 ## Pruebas
+
+Para probar la sincronización con Docker y youki, ejecuta
+`cargo build && sh tests/workspace-sync.sh`. La prueba crea un laboratorio
+temporal de Node 22 y limpia el contenedor y su volumen al terminar.
 
 Usamos `rstest` para parametrizar las pruebas de la cola. Cargo lo descarga
 como dependencia de desarrollo. Para ejecutar las pruebas con Nextest en macOS:

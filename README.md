@@ -2,6 +2,10 @@
 
 ## Gestionar un laboratorio
 
+Consulta los comandos con `cargo run -- --help` o la sintaxis de uno concreto
+con `cargo run -- run --help`. En `run` y `watch`, el separador `--` antes del
+programa es obligatorio, incluso si omites el directorio.
+
 Con Docker activo y `youki` registrado, ejecuta desde este repositorio:
 
 ```sh

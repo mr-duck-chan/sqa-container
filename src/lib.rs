@@ -72,6 +72,7 @@ impl JobQueue {
 mod tests {
     use super::*;
     use Source::*;
+    use rstest::rstest;
 
     fn job(source: Source, target: &str) -> Job {
         Job {
@@ -82,12 +83,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn orders_by_priority_then_arrival() {
+    #[rstest]
+    #[case::on_demand(OnDemand)]
+    #[case::continuous(Continuous { generation: 1 })]
+    #[case::commit(Commit { sha: "abc".into() })]
+    fn orders_by_priority_then_arrival(#[case] background_source: Source) {
         let mut queue = JobQueue::default();
         queue.enqueue(Job {
             background: true,
-            ..job(OnDemand, "slow")
+            ..job(background_source, "slow")
         });
         queue.enqueue(job(Commit { sha: "abc".into() }, "commit"));
         queue.enqueue(job(Continuous { generation: 1 }, "live"));

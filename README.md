@@ -34,7 +34,17 @@ La generación es un contador creciente de cambios del proyecto. La cola solo
 ordena trabajos pendientes. Al reiniciar el proceso se pierden. La ejecución
 en Docker y la conexión con la CLI aún están pendientes.
 
-Ejecuta `cargo test` para verificar las reglas de la cola.
+## Pruebas
+
+Usamos `rstest` para parametrizar las pruebas de la cola. Cargo lo descarga
+como dependencia de desarrollo. Para ejecutar las pruebas con Nextest en macOS:
+
+```sh
+brew install cargo-nextest
+cargo nextest run
+```
+
+También puedes usar `cargo test` sin instalar Nextest.
 
 ## Validación de commits
 

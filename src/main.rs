@@ -1,3 +1,5 @@
+mod watch;
+
 use sqa_container::{
     Executor, Job, ResultStore, Source,
     docker::{DockerManager, Output, Result},
@@ -12,7 +14,7 @@ use std::{
 };
 
 const USAGE: &str = "uso: sqa-container <start|stop|status|sync> [directorio]
-     sqa-container run [directorio] -- programa [args...]
+     sqa-container <run|watch> [directorio] -- programa [args...]
      sqa-container results [directorio] [--id N]";
 
 fn results(args: &[OsString]) -> Result<()> {
@@ -57,6 +59,17 @@ fn run_args(args: &[OsString]) -> Result<(&Path, Job)> {
     ))
 }
 
+async fn run_one(executor: &mut Executor<'_>, job: Job) -> Result<(Job, Result<u8>)> {
+    executor.enqueue(job)?;
+    let mut results = executor
+        .run(|_, output| match output {
+            Output::Stdout(bytes) => io::stdout().write_all(bytes),
+            Output::Stderr(bytes) => io::stderr().write_all(bytes),
+        })
+        .await;
+    results.pop().ok_or_else(|| "trabajo sin resultado".into())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<ExitCode> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -66,18 +79,15 @@ async fn main() -> Result<ExitCode> {
         results(args)?;
         return Ok(ExitCode::SUCCESS);
     }
-    if command == "run" {
+    if matches!(command, "run" | "watch") {
         let (project, job) = run_args(args)?;
+        if command == "watch" {
+            watch::watch(project, job).await?;
+            return Ok(ExitCode::SUCCESS);
+        }
         let manager = DockerManager::connect(project).await?;
         let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
-        executor.enqueue(job)?;
-        let mut results = executor
-            .run(|_, output| match output {
-                Output::Stdout(bytes) => io::stdout().write_all(bytes),
-                Output::Stderr(bytes) => io::stderr().write_all(bytes),
-            })
-            .await;
-        let (_, code) = results.pop().ok_or("trabajo sin resultado")?;
+        let (_, code) = run_one(&mut executor, job).await?;
         return Ok(ExitCode::from(code?));
     }
     if args.len() > 1 || !matches!(command, "start" | "stop" | "status" | "sync") {

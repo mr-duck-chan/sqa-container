@@ -17,29 +17,23 @@ pub struct SyncReport {
 // Wire format shared with sync.cjs: relative path, digest, executable, byte count.
 type Entry = (String, [u8; 32], bool, usize);
 
+pub fn excluded(path: &Path) -> bool {
+    path.iter().any(|part| {
+        let name = part.to_string_lossy();
+        matches!(
+            name.as_ref(),
+            ".git" | ".beads" | ".codegraph" | "node_modules" | ".npmrc" | ".ssh" | ".aws" | ".env"
+        ) || name.starts_with(".env.")
+    })
+}
+
 fn manifest(root: &Path) -> Result<Vec<Entry>> {
     let mut files = Vec::new();
     let walk = WalkBuilder::new(root)
         .hidden(false)
         .parents(false)
         .require_git(false)
-        .filter_entry(|e| {
-            if e.depth() == 0 {
-                return true;
-            }
-            let name = e.file_name().to_string_lossy();
-            !matches!(
-                name.as_ref(),
-                ".git"
-                    | ".beads"
-                    | ".codegraph"
-                    | "node_modules"
-                    | ".npmrc"
-                    | ".ssh"
-                    | ".aws"
-                    | ".env"
-            ) && !name.starts_with(".env.")
-        })
+        .filter_entry(|e| e.depth() == 0 || !excluded(Path::new(e.file_name())))
         .build();
     for entry in walk {
         let entry = entry?;
@@ -69,12 +63,47 @@ fn manifest(root: &Path) -> Result<Vec<Entry>> {
     Ok(files)
 }
 
+/// One host inventory per watch session, independent of changes made by analyzers.
+pub struct LiveSync<'a> {
+    manager: &'a DockerManager,
+    previous: Option<Vec<Entry>>,
+}
+
+impl<'a> LiveSync<'a> {
+    pub fn new(manager: &'a DockerManager) -> Self {
+        Self {
+            manager,
+            previous: None,
+        }
+    }
+
+    pub async fn sync_if_changed(&mut self) -> Result<bool> {
+        let mut files = manifest(&self.manager.root)?;
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        if self.previous.as_ref() == Some(&files) {
+            return Ok(false);
+        }
+        self.manager.start().await?;
+        self.manager.sync_files(&files, true).await?;
+        self.previous = Some(files);
+        Ok(true)
+    }
+}
+
 impl DockerManager {
     /// Refresh only the live workspace in an already running laboratory.
     pub async fn sync(&self) -> Result<SyncReport> {
+        self.sync_files(&manifest(&self.root)?, false).await
+    }
+
+    async fn sync_files(&self, files: &[Entry], wait: bool) -> Result<SyncReport> {
         let id = self.live_container_id().await?;
-        let files = manifest(&self.root)?;
-        let header = serde_json::to_vec(&files)?;
+        let header = serde_json::to_vec(files)?;
+        let mut cmd = vec!["flock"];
+        if !wait {
+            cmd.push("-n");
+        }
+        cmd.extend([".", "node", "-e", include_str!("sync.cjs")]);
         let exec = self
             .docker
             .create_exec(
@@ -84,14 +113,7 @@ impl DockerManager {
                     attach_stdout: Some(true),
                     attach_stderr: Some(true),
                     working_dir: Some("/workspace"),
-                    cmd: Some(vec![
-                        "flock",
-                        "-n",
-                        ".",
-                        "node",
-                        "-e",
-                        include_str!("sync.cjs"),
-                    ]),
+                    cmd: Some(cmd),
                     ..Default::default()
                 },
             )

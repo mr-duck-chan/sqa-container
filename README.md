@@ -57,9 +57,31 @@ y continuos con el límite de concurrencia del scheduler. Cada invocación de
 la CLI tiene su propio scheduler. Los trabajos por SHA se rechazan hasta
 que exista una copia aislada del commit.
 
+### Observar cambios
+
+Para ejecutar un comando al guardar cambios, usa `watch` con un programa
+que termine después de cada análisis. Por ejemplo:
+
+```sh
+cargo run -- watch /ruta/al/proyecto -- node --test
+```
+
+`watch` inicia o reutiliza el laboratorio, sincroniza el proyecto y ejecuta
+el primer análisis de inmediato. Después agrupa las notificaciones del
+sistema de archivos hasta que pasan 250 ms sin cambios. Vuelve a leer el
+inventario del host con las mismas exclusiones de `sync`. Solo sincroniza y
+ejecuta el comando si cambian rutas, contenido o permisos de ejecución.
+
+Si editas durante un análisis, el siguiente usa el estado más reciente al
+terminar el anterior. La sincronización automática espera a que se libere
+el volumen. Un código de salida distinto de cero no detiene la observación.
+Cada ejecución aparece en `results` como `continuous`, con una generación
+que empieza en 1 en cada sesión. Ctrl+C deja terminar el trabajo activo y
+cierra la observación. El laboratorio queda disponible para `run` o `stop`.
+
 ### Consultar resultados
 
-Cada `run` guarda el resultado en SQLite al finalizar. Puedes consultar el
+Tanto `run` como `watch` guardan cada resultado en SQLite al finalizar. Puedes consultar el
 historial local en JSON aunque Docker esté apagado. El primer comando devuelve
 los últimos 20 trabajos, del más reciente al más antiguo. El segundo incluye
 la salida del trabajo indicado. Sustituye `3` por el ID que quieras consultar.
@@ -206,6 +228,7 @@ temporal de Node 22 y limpia el contenedor y su volumen al terminar.
 
 ```sh
 cargo build && sh tests/workspace-sync.sh
+sh tests/watch.sh
 cargo test --test executor -- --ignored
 ```
 

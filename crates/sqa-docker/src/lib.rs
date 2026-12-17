@@ -1,7 +1,7 @@
 mod exec;
 pub use exec::Output;
 mod sync;
-pub use sync::SyncReport;
+pub use sync::{LiveSync, SyncReport, excluded};
 mod node;
 
 use crate::node::NodeImage;

@@ -1,5 +1,41 @@
 # sqa-container
 
+## Arquitectura prevista
+
+El orquestador en Rust correrá en el host. Observará los cambios del proyecto,
+coordinará los análisis y permitirá al agente consultar los hallazgos a medida
+que estén disponibles.
+
+Cada proyecto tendrá un único contenedor Docker persistente. Todos sus
+analizadores compartirán ese contenedor entre ejecuciones para reutilizar
+dependencias y cachés sin arrancar un contenedor por cada cambio.
+
+Rust hará una copia inicial del código en un volumen Docker del proyecto.
+Después copiará solo los archivos nuevos o modificados y reflejará los
+renombrados y las eliminaciones. La sincronización será unidireccional,
+del host al volumen. Los analizadores trabajarán sobre la copia sin acceso
+directo al directorio de trabajo del agente.
+
+## Cola de trabajos
+
+La biblioteca Rust implementa una `JobQueue` en memoria por proyecto. Cada
+`Job` incluye el programa, sus argumentos y el origen de la solicitud.
+La cola entrega primero los trabajos de mayor prioridad y respeta el orden
+de llegada dentro de cada nivel.
+
+| Prioridad | Origen | Tratamiento de trabajos pendientes |
+| --- | --- | --- |
+| P0 | A petición del agente | Conserva cada solicitud, aunque se repita. |
+| P1 | Desarrollo continuo | Para el mismo programa y argumentos, conserva la generación más reciente en la posición original. |
+| P2 | Commit | Omite duplicados con el mismo SHA, programa y argumentos. |
+| P3 | Cualquier origen con `background: true` | Aplica la regla de su origen dentro de P3. |
+
+La generación es un contador creciente de cambios del proyecto. La cola solo
+ordena trabajos pendientes. Al reiniciar el proceso se pierden. La ejecución
+en Docker y la conexión con la CLI aún están pendientes.
+
+Ejecuta `cargo test` para verificar las reglas de la cola.
+
 ## Validación de commits
 
 Desde la raíz de cada clon, instala el validador y activa el hook local de Git.

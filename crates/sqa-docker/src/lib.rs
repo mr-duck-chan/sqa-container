@@ -28,7 +28,7 @@ pub struct DockerManager {
 }
 
 impl DockerManager {
-    pub async fn connect(project: &Path) -> Result<Self> {
+    fn project_identity(project: &Path) -> Result<(PathBuf, String)> {
         let root = project.canonicalize()?;
         if !root.is_dir() {
             return Err("se esperaba un directorio de proyecto".into());
@@ -38,6 +38,16 @@ impl DockerManager {
             "sqa-{:032x}",
             u128::from_be_bytes(id[0..16].try_into().unwrap())
         );
+        Ok((root, name))
+    }
+
+    /// Resolve the same project identifier without contacting Docker.
+    pub fn project_name(project: &Path) -> Result<String> {
+        Ok(Self::project_identity(project)?.1)
+    }
+
+    pub async fn connect(project: &Path) -> Result<Self> {
+        let (root, name) = Self::project_identity(project)?;
         let docker = Docker::connect_with_defaults()?.negotiate_version().await?;
         Ok(Self { docker, root, name })
     }

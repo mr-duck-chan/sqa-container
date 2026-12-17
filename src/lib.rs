@@ -3,3 +3,6 @@ pub use sqa_docker as docker;
 
 mod executor;
 pub use executor::Executor;
+
+mod store;
+pub use store::ResultStore;

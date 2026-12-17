@@ -57,6 +57,35 @@ y continuos con el límite de concurrencia del scheduler. Cada invocación de
 la CLI tiene su propio scheduler. Los trabajos por SHA se rechazan hasta
 que exista una copia aislada del commit.
 
+### Consultar resultados
+
+Cada `run` guarda el resultado en SQLite al finalizar. Puedes consultar el
+historial local en JSON aunque Docker esté apagado. El primer comando devuelve
+los últimos 20 trabajos, del más reciente al más antiguo. El segundo incluye
+la salida del trabajo indicado. Sustituye `3` por el ID que quieras consultar.
+
+```sh
+cargo run -- results /ruta/al/proyecto
+cargo run -- results /ruta/al/proyecto --id 3
+```
+
+Cada resumen incluye programa, origen, generación si corresponde, ejecución en
+segundo plano, fecha UTC de finalización, duración y código de salida. Si el
+ejecutor falla, `exit_code` es `null` y `error` contiene el motivo. En la
+biblioteca, activa la persistencia con `Executor::new(...).with_history()?`.
+Cada trabajo se guarda en cuanto termina, aunque haya otros en curso.
+
+El historial conserva los primeros 64 KiB de stdout y de stderr por separado.
+Si se supera alguno de los límites, `truncated` vale `true`. La CLI sigue
+transmitiendo la salida completa. El detalle devuelve texto UTF-8 o un objeto
+con un arreglo `bytes` si la salida es binaria.
+
+La base de cada proyecto se identifica por su ruta canónica y se guarda en
+`$XDG_STATE_HOME/sqa-container/` o, por defecto, en
+`~/.local/state/sqa-container/`. Los argumentos del comando se omiten.
+La salida y los errores pueden contener secretos y se conservan sin cifrado
+ni caducidad automática.
+
 SQA busca la versión de Node en este orden:
 
 1. `.nvmrc`
@@ -77,7 +106,7 @@ existente para evitar perder datos.
 
 | Paquete | Ubicación | Responsabilidad |
 | --- | --- | --- |
-| `sqa-container` | `src/` | CLI, Executor y API pública de la biblioteca. |
+| `sqa-container` | `src/` | CLI, Executor, historial SQLite y API pública de la biblioteca. |
 | `sqa-core` | `crates/sqa-core/` | Trabajos, prioridades, cola y límites de concurrencia. |
 | `sqa-docker` | `crates/sqa-docker/` | Contenedor, imagen de Node, sincronización y ejecución de procesos. |
 

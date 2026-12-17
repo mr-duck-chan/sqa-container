@@ -1,5 +1,5 @@
 use sqa_container::{
-    Executor, Job, Source,
+    Executor, Job, ResultStore, Source,
     docker::{DockerManager, Output, Result},
 };
 use std::{
@@ -11,7 +11,29 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "uso: sqa-container <start|stop|status|sync> [directorio] o sqa-container run [directorio] -- programa [args...]";
+const USAGE: &str = "uso: sqa-container <start|stop|status|sync> [directorio]
+     sqa-container run [directorio] -- programa [args...]
+     sqa-container results [directorio] [--id N]";
+
+fn results(args: &[OsString]) -> Result<()> {
+    let (dirs, id) = match args {
+        [dirs @ .., flag, value] if flag == "--id" => {
+            (dirs, Some(value.to_str().ok_or(USAGE)?.parse::<i64>()?))
+        }
+        _ => (args, None),
+    };
+    let project = match dirs {
+        [] => Path::new("."),
+        [dir] if dir != "--id" => Path::new(dir),
+        _ => return Err(USAGE.into()),
+    };
+    let store = ResultStore::open(project)?;
+    match id {
+        Some(id) => println!("{}", store.get(id)?),
+        None => println!("{}", serde_json::to_string(&store.recent()?)?),
+    }
+    Ok(())
+}
 
 fn run_args(args: &[OsString]) -> Result<(&Path, Job)> {
     let (project, command) = match args {
@@ -40,10 +62,14 @@ async fn main() -> Result<ExitCode> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let (action, args) = args.split_first().ok_or(USAGE)?;
     let command = action.to_str().ok_or(USAGE)?;
+    if command == "results" {
+        results(args)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if command == "run" {
         let (project, job) = run_args(args)?;
         let manager = DockerManager::connect(project).await?;
-        let mut executor = Executor::new(&manager, NonZeroUsize::MIN);
+        let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
         executor.enqueue(job)?;
         let mut results = executor
             .run(|_, output| match output {

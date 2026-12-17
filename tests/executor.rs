@@ -9,8 +9,26 @@ use std::{
     process::{Command, Output},
 };
 
+fn cli(root: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sqa-container"));
+    cmd.env("XDG_STATE_HOME", root.join(".state"));
+    cmd
+}
+
+fn history(root: &Path, args: &[&str]) -> serde_json::Value {
+    let output = cli(root)
+        .env("DOCKER_HOST", "unix:///nonexistent/docker.sock")
+        .arg("results")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sqa-container"))
+    cli(root)
         .arg("run")
         .arg(root)
         .arg("--")
@@ -39,6 +57,7 @@ async fn executes_inside_a_disposable_lab() -> Result<()> {
             .as_nanos()
     ));
     fs::create_dir(&root)?;
+    fs::write(root.join(".gitignore"), ".state/")?;
     fs::write(root.join(".nvmrc"), "22")?;
     fs::write(root.join("input"), "original")?;
     let manager = DockerManager::connect(&root).await?;
@@ -94,6 +113,17 @@ async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<
         b"/workspace/live:original:a b; $(echo unsafe)"
     );
     assert_eq!(output.stderr, b"diagnostic");
+    let summary = history(&root, &[]);
+    assert_eq!(summary[0]["exit_code"], 42);
+    let other = cli(&root)
+        .arg("results")
+        .arg(root.join(".state"))
+        .output()?;
+    assert!(other.status.success());
+    assert_eq!(other.stdout, b"[]\n");
+    let saved = history(&root, &["--id", &summary[0]["id"].to_string()]);
+    assert_eq!(saved["stderr"], "diagnostic");
+    assert_eq!(saved["stdout"], String::from_utf8(output.stdout)?);
     assert_eq!(fs::read_to_string(root.join("input"))?, "original");
     assert_eq!(run(&root, &["cat", "input"]).stdout, b"modified");
     assert_eq!(
@@ -122,6 +152,7 @@ async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<
     assert_eq!(output.stdout.len(), 131072);
     assert!(output.stdout.iter().all(|b| *b == 255));
 
+    assert_eq!(history(&root, &[])[0]["truncated"], true);
     let mut executor = Executor::new(&manager, NonZeroUsize::new(2).unwrap());
     assert!(
         executor
@@ -143,5 +174,8 @@ async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<
     assert_eq!(codes, [0, 5]);
     manager.stop().await?;
     assert!(!run(&root, &["true"]).status.success());
+    let failed = history(&root, &[]);
+    assert!(failed[0]["exit_code"].is_null());
+    assert!(failed[0]["error"].as_str().unwrap().contains("detenido"));
     Ok(())
 }

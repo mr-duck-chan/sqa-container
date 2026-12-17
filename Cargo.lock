@@ -756,13 +756,28 @@ dependencies = [
 name = "sqa-container"
 version = "0.1.0"
 dependencies = [
+ "sqa-core",
+ "sqa-docker",
+ "tokio",
+]
+
+[[package]]
+name = "sqa-core"
+version = "0.1.0"
+dependencies = [
+ "rstest",
+]
+
+[[package]]
+name = "sqa-docker"
+version = "0.1.0"
+dependencies = [
  "bollard",
  "futures-util",
  "node-semver",
  "rstest",
  "serde_json",
  "sha2",
- "tokio",
 ]
 
 [[package]]

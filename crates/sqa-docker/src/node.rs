@@ -1,4 +1,4 @@
-use crate::docker::Result;
+use crate::Result;
 use node_semver::{Range, Version};
 use serde_json::Value;
 use std::{fs, io::ErrorKind, path::Path};

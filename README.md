@@ -32,6 +32,17 @@ compatible en `.nvmrc`. SQA no recorre todas las etiquetas del registro.
 Si cambia la etiqueta requerida, `start` avisa y conserva el laboratorio
 existente para evitar perder datos.
 
+## Estructura del workspace
+
+| Paquete | Ubicación | Responsabilidad |
+| --- | --- | --- |
+| `sqa-container` | `src/` | CLI y API pública de la biblioteca. |
+| `sqa-core` | `crates/sqa-core/` | Trabajos, prioridades, cola y límites de concurrencia. |
+| `sqa-docker` | `crates/sqa-docker/` | Gestión del contenedor y selección de la imagen de Node. |
+
+La raíz conserva los imports `sqa_container::Scheduler` y
+`sqa_container::docker::DockerManager`. Los tres paquetes comparten `Cargo.lock`.
+
 ## Arquitectura prevista
 
 El orquestador en Rust correrá en el host. Observará los cambios del proyecto,
@@ -131,7 +142,9 @@ brew install cargo-nextest
 cargo nextest run
 ```
 
-También puedes usar `cargo test` sin instalar Nextest.
+Desde la raíz, `cargo nextest run` y `cargo test` ejecutan las pruebas de todo
+el workspace. Usa `cargo test -p sqa-core` para probar la planificación sin
+compilar Docker o `cargo test -p sqa-docker` para probar la integración con Docker.
 
 ## Validación de commits
 

@@ -1,3 +1,5 @@
+mod node;
+
 use crate::node::NodeImage;
 use bollard::{
     Docker,

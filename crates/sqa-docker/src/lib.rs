@@ -10,7 +10,7 @@ use bollard::{
     errors::Error,
     models::{ContainerCreateBody, ContainerInspectResponse, HostConfig, ImageInspect},
     query_parameters::{
-        CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectImageOptions,
+        BuildImageOptionsBuilder, CreateContainerOptionsBuilder, InspectImageOptions,
     },
 };
 use futures_util::TryStreamExt;
@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+const DOCKERFILE: &[u8] = include_bytes!("../Dockerfile");
 const OWNER: &str = "sqa.project";
 const RUNTIME: &str = "youki";
 
@@ -80,7 +81,7 @@ impl DockerManager {
             .status()
             .await?
             .ok_or("laboratorio ausente, ejecuta start")?;
-        if container.state.and_then(|s| s.running) != Some(true) {
+        if container.state.as_ref().and_then(|s| s.running) != Some(true) {
             return Err("laboratorio detenido, ejecuta start".into());
         }
         let volume = format!("{}-data", self.name);
@@ -91,6 +92,25 @@ impl DockerManager {
         {
             return Err("el laboratorio no tiene el volumen aislado esperado".into());
         }
+        let node = NodeImage::detect(&self.root)?;
+        self.checked_id(container, &node, &image_name(&node))
+    }
+
+    fn checked_id(
+        &self,
+        container: ContainerInspectResponse,
+        node: &NodeImage,
+        image: &str,
+    ) -> Result<String> {
+        let config = container.config.ok_or("contenedor sin configuración")?;
+        if config.image.as_deref() != Some(image)
+            || container.host_config.and_then(|h| h.runtime).as_deref() != Some(RUNTIME)
+        {
+            return Err(
+                format!("{} requiere recreación con {image} y {RUNTIME}", self.name).into(),
+            );
+        }
+        validate_node(node, config.env)?;
         container.id.ok_or_else(|| "contenedor sin ID".into())
     }
 
@@ -104,12 +124,22 @@ impl DockerManager {
             Err(Error::DockerResponseServerError {
                 status_code: 404, ..
             }) => {
-                let options = CreateImageOptionsBuilder::new()
-                    .from_image("node")
-                    .tag(tag)
+                // The project never enters the build context.
+                let mut context = tar::Builder::new(Vec::new());
+                let mut header = tar::Header::new_gnu();
+                header.set_size(DOCKERFILE.len() as u64);
+                header.set_mode(0o644);
+                context.append_data(&mut header, "Dockerfile", DOCKERFILE)?;
+                let options = BuildImageOptionsBuilder::new()
+                    .dockerfile("Dockerfile")
+                    .t(image)
+                    .buildargs(&std::collections::HashMap::from([("NODE_TAG", tag)]))
+                    .rm(true)
+                    .forcerm(true)
                     .build();
-                let mut pull = self.docker.create_image(Some(options), None, None);
-                while pull.try_next().await?.is_some() {}
+                let body = bollard::body_full(context.into_inner()?.into());
+                let mut build = self.docker.build_image(options, None, Some(body));
+                while build.try_next().await?.is_some() {}
                 Ok(self
                     .docker
                     .inspect_image(image, None::<InspectImageOptions>)
@@ -121,7 +151,7 @@ impl DockerManager {
 
     pub async fn start(&self) -> Result<()> {
         let node = NodeImage::detect(&self.root)?;
-        let image = format!("node:{}", node.tag);
+        let image = image_name(&node);
         if !self
             .docker
             .info()
@@ -133,16 +163,7 @@ impl DockerManager {
         }
 
         let id = if let Some(container) = self.status().await? {
-            let config = container.config.ok_or("contenedor sin configuración")?;
-            if config.image.as_deref() != Some(image.as_str())
-                || container.host_config.and_then(|h| h.runtime).as_deref() != Some(RUNTIME)
-            {
-                return Err(
-                    format!("{} requiere recreación con {image} y {RUNTIME}", self.name).into(),
-                );
-            }
-            validate_node(&node, config.env)?;
-            container.id.ok_or("contenedor sin ID")?
+            self.checked_id(container, &node, &image)?
         } else {
             let info = self.ensure_image(&image, &node.tag).await?;
             validate_node(&node, info.config.and_then(|c| c.env))?;
@@ -167,6 +188,12 @@ impl DockerManager {
         }
         Ok(())
     }
+}
+
+fn image_name(node: &NodeImage) -> String {
+    let hash = Sha256::digest(DOCKERFILE);
+    let revision = u64::from_be_bytes(hash[..8].try_into().unwrap());
+    format!("sqa-lab:{}-{revision:016x}", node.tag)
 }
 
 fn validate_node(node: &NodeImage, env: Option<Vec<String>>) -> Result<()> {

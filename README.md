@@ -22,6 +22,21 @@ Docker y solicita `youki` explícitamente. Si falta, el arranque falla.
 1 CPU y 2 GiB de RAM. Docker monta un volumen propio en `/workspace`.
 `stop` conserva el contenedor y sus datos.
 
+### Analizar con Oxlint y Bun
+
+Para analizar JavaScript y TypeScript al guardar cambios, ejecuta:
+
+```sh
+cargo run -- watch /ruta/al/proyecto -- oxlint --threads 1 --format json .
+```
+
+El primer arranque construye una imagen local `sqa-lab` con el
+[Dockerfile del laboratorio](crates/sqa-docker/Dockerfile). Docker recibe
+solo el Dockerfile. Bun 1.4.5 instala y ejecuta Oxlint 1.98.0 desde
+`/opt/sqa`. El proyecto conserva su versión de Node y sus archivos de
+dependencias. La imagen se reutiliza por etiqueta de Node y huella del
+Dockerfile. El primer arranque requiere acceso al registro de imágenes y a npm.
+
 ### Sincronizar el código
 
 Con el laboratorio activo, ejecuta `sync` para copiar el estado actual del
@@ -112,21 +127,27 @@ La base de cada proyecto se identifica por su ruta canónica y se guarda en
 La salida y los errores pueden contener secretos y se conservan sin cifrado
 ni caducidad automática.
 
+### Compatibilidad de Node
+
+SQA admite `^20.19.0 || >=22.12.0`. Esto incluye Node 20 desde 20.19.0,
+Node 22 desde 22.12.0 y versiones estables posteriores. Node 21 queda fuera.
 SQA busca la versión de Node en este orden:
 
 1. `.nvmrc`
 2. `.node-version`
 3. `engines.node` de `package.json`
 
-Sin una declaración usa `node:lts-bookworm-slim`. Las versiones numéricas
-conservan su precisión. Para rangos como `>=22.10 <23`, SQA prueba la versión
-mayor mínima del rango con la etiqueta `bookworm-slim`. Sin límite inferior
-prueba LTS. Solo descarga la imagen si falta en Docker y comprueba que
-`NODE_VERSION` cumpla el rango. Si esa etiqueta no sirve, fija una versión
+Sin una declaración usa la base `node:lts-bookworm-slim`. Las versiones numéricas
+conservan su precisión. Para rangos, SQA elige la menor versión mayor
+compatible con el proyecto y con SQA. Luego valida la versión real de la
+imagen contra ambos requisitos. Si la etiqueta no sirve, fija una versión
 compatible en `.nvmrc`. SQA no recorre todas las etiquetas del registro.
 
-Si cambia la etiqueta requerida, `start` avisa y conserva el laboratorio
-existente para evitar perder datos.
+Si cambia la imagen requerida, incluso al migrar desde un laboratorio
+anterior sin Bun, SQA avisa y conserva el contenedor. Para migrar, respalda
+los datos que necesites de su capa de escritura, detén el laboratorio y
+retira únicamente el contenedor. Conserva el volumen del proyecto para que
+`start` lo reutilice.
 
 ## Estructura del workspace
 

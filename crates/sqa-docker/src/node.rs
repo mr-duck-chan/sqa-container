@@ -3,6 +3,8 @@ use node_semver::{Range, Version};
 use serde_json::Value;
 use std::{fs, io::ErrorKind, path::Path};
 
+const SUPPORTED: &str = "^20.19.0 || >=22.12.0";
+
 pub(crate) struct NodeImage {
     pub tag: String,
     range: Option<Range>,
@@ -40,14 +42,17 @@ impl NodeImage {
             "" => return Err("versión de Node vacía".into()),
             _ => {
                 let range = Range::parse(spec)?;
-                let min = range.min_version().ok_or("rango de Node sin versiones")?;
+                let min = range
+                    .intersect(&Range::parse(SUPPORTED)?)
+                    .and_then(|compatible| compatible.min_version())
+                    .ok_or_else(|| {
+                        format!("Node {spec} no soportado por SQA. Se requiere {SUPPORTED}")
+                    })?;
                 let version = if spec
                     .split('.')
                     .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
                 {
                     spec.to_owned()
-                } else if min.major == 0 {
-                    "lts".to_owned()
                 } else {
                     min.major.to_string()
                 };
@@ -62,6 +67,11 @@ impl NodeImage {
 
     pub fn validate(&self, actual: &str) -> Result<()> {
         let version = Version::parse(actual)?;
+        if !Range::parse(SUPPORTED)?.satisfies(&version) {
+            return Err(
+                format!("Node {version} no soportado por SQA. Se requiere {SUPPORTED}").into(),
+            );
+        }
         if let Some(range) = &self.range
             && !range.satisfies(&version)
         {
@@ -102,7 +112,10 @@ mod tests {
 
     #[rstest]
     #[case("v22.14.0", "22.14.0")]
-    #[case("20.11", "20.11")]
+    #[case("20.19", "20.19")]
+    #[case(">=18", "20")]
+    #[case("18 || 22", "22")]
+    #[case(">=21", "22")]
     #[case("24", "24")]
     #[case("^22.10 || >=24", "22")]
     #[case("lts/*", "lts")]
@@ -114,9 +127,24 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unsupported_requests_and_cached_images() {
+        let default = NodeImage::parse("lts/*").unwrap();
+        for spec in ["18", "20.18.9", "21", "22.11", "<20", "^18 || 21"] {
+            assert!(NodeImage::parse(spec).is_err(), "{spec}");
+        }
+        for version in ["20.18.9", "21.7.0", "22.11.0"] {
+            assert!(default.validate(version).is_err(), "{version}");
+        }
+        for version in ["20.19.0", "22.12.0", "24.0.0"] {
+            assert!(default.validate(version).is_ok(), "{version}");
+        }
+    }
+
+    #[test]
     fn rejects_incompatible_images() {
         let image = NodeImage::parse(">=20.10 <21").unwrap();
-        assert!(image.validate("20.11.0").is_ok());
+        assert!(image.validate("20.19.0").is_ok());
+        assert!(image.validate("20.18.9").is_err());
         assert!(image.validate("20.9.0").is_err());
         assert!(image.validate("22.0.0").is_err());
         assert!(NodeImage::parse("bad/tag").is_err());

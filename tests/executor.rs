@@ -60,6 +60,7 @@ async fn executes_inside_a_disposable_lab() -> Result<()> {
     fs::write(root.join(".gitignore"), ".state/")?;
     fs::write(root.join(".nvmrc"), "22")?;
     fs::write(root.join("input"), "original")?;
+    fs::write(root.join("example.ts"), "debugger;")?;
     let manager = DockerManager::connect(&root).await?;
     assert!(manager.status().await?.is_none());
     let volume = format!("{}-data", manager.name());
@@ -92,6 +93,11 @@ async fn executes_inside_a_disposable_lab() -> Result<()> {
 async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<()> {
     assert_eq!(run(&root, &["true"]).status.code(), Some(125));
     manager.sync().await?;
+    assert_eq!(run(&root, &["bun", "--version"]).stdout, b"1.4.5\n");
+    let lint = run(&root, &["oxlint", "--format", "json", "example.ts"]);
+    assert!(lint.status.success(), "{lint:?}");
+    let report: serde_json::Value = serde_json::from_slice(&lint.stdout)?;
+    assert_eq!(report["diagnostics"][0]["code"], "eslint(no-debugger)");
     let output = run(
         &root,
         &[
@@ -172,6 +178,17 @@ async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<
     assert_eq!(codes.pop(), Some(7));
     codes.sort();
     assert_eq!(codes, [0, 5]);
+    fs::write(root.join(".nvmrc"), "18")?;
+    assert!(
+        manager
+            .start()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no soportado")
+    );
+    assert!(!run(&root, &["true"]).status.success());
+    fs::write(root.join(".nvmrc"), "22")?;
     manager.stop().await?;
     assert!(!run(&root, &["true"]).status.success());
     let failed = history(&root, &[]);

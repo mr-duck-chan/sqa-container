@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+# commit-check 1.0.3 treats empty and whitespace-only scopes as present.
+if head -n 1 "$1" | grep -Eq '^[^(]*\([[:space:]]*\)'; then
+    echo 'El scope debe tener contenido. Ejemplo: fix(api): handle timeout' >&2
+    exit 1
+fi
+
+exec "$(git rev-parse --git-common-dir)/commit-check/bin/commit-check" --require-scope true < "$1"

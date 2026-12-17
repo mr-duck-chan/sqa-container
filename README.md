@@ -1,5 +1,37 @@
 # sqa-container
 
+## Gestionar un laboratorio
+
+Con Docker activo y `youki` registrado, ejecuta desde este repositorio:
+
+```sh
+cargo run -- start /ruta/al/proyecto
+cargo run -- status /ruta/al/proyecto
+cargo run -- stop /ruta/al/proyecto
+```
+
+Si omites la ruta se usa el directorio actual. Bollard se conecta al motor
+Docker y solicita `youki` explícitamente. Si falta, el arranque falla.
+`start` crea o reutiliza un contenedor por ruta canónica con límites de
+1 CPU y 2 GiB de RAM. Docker monta un volumen propio en `/workspace`.
+`stop` conserva el contenedor y sus datos. El código del host aún no se copia.
+
+SQA busca la versión de Node en este orden:
+
+1. `.nvmrc`
+2. `.node-version`
+3. `engines.node` de `package.json`
+
+Sin una declaración usa `node:lts-bookworm-slim`. Las versiones numéricas
+conservan su precisión. Para rangos como `>=22.10 <23`, SQA prueba la versión
+mayor mínima del rango con la etiqueta `bookworm-slim`. Sin límite inferior
+prueba LTS. Solo descarga la imagen si falta en Docker y comprueba que
+`NODE_VERSION` cumpla el rango. Si esa etiqueta no sirve, fija una versión
+compatible en `.nvmrc`. SQA no recorre todas las etiquetas del registro.
+
+Si cambia la etiqueta requerida, `start` avisa y conserva el laboratorio
+existente para evitar perder datos.
+
 ## Arquitectura prevista
 
 El orquestador en Rust correrá en el host. Observará los cambios del proyecto,
@@ -73,7 +105,7 @@ de llegada dentro de cada nivel.
 
 La generación es un contador creciente de cambios del proyecto. La cola solo
 ordena trabajos pendientes. Al reiniciar el proceso se pierden. La ejecución
-en Docker y la conexión con la CLI aún están pendientes.
+de los trabajos dentro del laboratorio aún está pendiente.
 
 ## Scheduler
 

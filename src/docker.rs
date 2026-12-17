@@ -1,0 +1,172 @@
+use crate::node::NodeImage;
+use bollard::{
+    Docker,
+    errors::Error,
+    models::{ContainerCreateBody, ContainerInspectResponse, HostConfig, ImageInspect},
+    query_parameters::{
+        CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectImageOptions,
+    },
+};
+use futures_util::TryStreamExt;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+const OWNER: &str = "sqa.project";
+const RUNTIME: &str = "youki";
+
+pub struct DockerManager {
+    docker: Docker,
+    root: PathBuf,
+    name: String,
+}
+
+impl DockerManager {
+    pub async fn connect(project: &Path) -> Result<Self> {
+        let root = project.canonicalize()?;
+        if !root.is_dir() {
+            return Err("se esperaba un directorio de proyecto".into());
+        }
+        let id = Sha256::digest(root.as_os_str().as_encoded_bytes());
+        let name = format!(
+            "sqa-{:032x}",
+            u128::from_be_bytes(id[0..16].try_into().unwrap())
+        );
+        let docker = Docker::connect_with_defaults()?.negotiate_version().await?;
+        Ok(Self { docker, root, name })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub async fn status(&self) -> Result<Option<ContainerInspectResponse>> {
+        let container = match self.docker.inspect_container(&self.name, None).await {
+            Err(Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => return Ok(None),
+            other => other?,
+        };
+        if container
+            .config
+            .as_ref()
+            .and_then(|c| c.labels.as_ref())
+            .and_then(|labels| labels.get(OWNER))
+            != Some(&self.name)
+        {
+            return Err(format!("{} ya existe y no pertenece al proyecto", self.name).into());
+        }
+        Ok(Some(container))
+    }
+
+    async fn ensure_image(&self, image: &str, tag: &str) -> Result<ImageInspect> {
+        match self
+            .docker
+            .inspect_image(image, None::<InspectImageOptions>)
+            .await
+        {
+            Ok(info) => Ok(info),
+            Err(Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => {
+                let options = CreateImageOptionsBuilder::new()
+                    .from_image("node")
+                    .tag(tag)
+                    .build();
+                let mut pull = self.docker.create_image(Some(options), None, None);
+                while pull.try_next().await?.is_some() {}
+                Ok(self
+                    .docker
+                    .inspect_image(image, None::<InspectImageOptions>)
+                    .await?)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub async fn start(&self) -> Result<()> {
+        let node = NodeImage::detect(&self.root)?;
+        let image = format!("node:{}", node.tag);
+        if !self
+            .docker
+            .info()
+            .await?
+            .runtimes
+            .is_some_and(|r| r.contains_key(RUNTIME))
+        {
+            return Err("Docker no tiene registrado youki. Consulta el README de SQA".into());
+        }
+
+        let id = if let Some(container) = self.status().await? {
+            let config = container.config.ok_or("contenedor sin configuración")?;
+            if config.image.as_deref() != Some(image.as_str())
+                || container.host_config.and_then(|h| h.runtime).as_deref() != Some(RUNTIME)
+            {
+                return Err(
+                    format!("{} requiere recreación con {image} y {RUNTIME}", self.name).into(),
+                );
+            }
+            validate_node(&node, config.env)?;
+            container.id.ok_or("contenedor sin ID")?
+        } else {
+            let info = self.ensure_image(&image, &node.tag).await?;
+            validate_node(&node, info.config.and_then(|c| c.env))?;
+            let options = CreateContainerOptionsBuilder::new()
+                .name(&self.name)
+                .build();
+            let config = laboratory(&self.name, image);
+            self.docker
+                .create_container(Some(options), config)
+                .await?
+                .id
+        };
+        self.docker.start_container(&id, None).await?;
+        Ok(())
+    }
+
+    pub async fn stop(&self) -> Result<()> {
+        if let Some(container) = self.status().await? {
+            self.docker
+                .stop_container(&container.id.ok_or("contenedor sin ID")?, None)
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_node(node: &NodeImage, env: Option<Vec<String>>) -> Result<()> {
+    let env = env.unwrap_or_default();
+    node.validate(
+        env.iter()
+            .find_map(|s| s.strip_prefix("NODE_VERSION="))
+            .ok_or("imagen sin NODE_VERSION")?,
+    )
+}
+
+fn laboratory(name: &str, image: String) -> ContainerCreateBody {
+    ContainerCreateBody {
+        image: Some(image),
+        labels: Some([(OWNER.into(), name.to_owned())].into()),
+        working_dir: Some("/workspace".into()),
+        cmd: Some(vec!["sleep".into(), "infinity".into()]),
+        host_config: Some(HostConfig {
+            runtime: Some(RUNTIME.into()),
+            binds: Some(vec![format!("{name}-data:/workspace")]),
+            nano_cpus: Some(1_000_000_000),
+            memory: Some(2 * 1024 * 1024 * 1024),
+            init: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn uses_youki_and_a_project_volume_without_host_paths() {
+    let config = laboratory("sqa-test", "node:lts-bookworm-slim".into());
+    assert_eq!(config.labels.unwrap()[OWNER], "sqa-test");
+    let host = config.host_config.unwrap();
+    assert_eq!(host.runtime.as_deref(), Some("youki"));
+    assert_eq!(host.binds.unwrap(), ["sqa-test-data:/workspace"]);
+    assert!(host.mounts.is_none());
+}

@@ -22,7 +22,7 @@ pub enum Key {
 /// Program output kept as lines; a chunk may end mid-line.
 #[derive(Default)]
 pub struct Log {
-    lines: VecDeque<String>,
+    lines: VecDeque<Line<'static>>,
     open: bool,
 }
 
@@ -30,21 +30,33 @@ impl Log {
     pub fn push(&mut self, bytes: &[u8]) {
         // shortcut: a UTF-8 character split across chunks shows as U+FFFD.
         for piece in String::from_utf8_lossy(bytes).split_inclusive('\n') {
-            let text = piece.trim_end_matches(['\n', '\r']);
+            let text = piece.trim_end_matches(['\n', '\r']).to_owned();
             match self.lines.back_mut() {
-                Some(last) if self.open => last.push_str(text),
-                _ => self.lines.push_back(text.into()),
+                Some(last) if self.open => last.push_span(text),
+                _ => self.lines.push_back(Line::raw(text)),
             }
             self.open = !piece.ends_with('\n');
         }
-        while self.lines.len() > MAX_LINES {
-            self.lines.pop_front();
+        self.trim();
+    }
+
+    /// A status line from SQA itself, shown bold.
+    pub fn line(&mut self, text: &str) {
+        for part in text.split('\n') {
+            self.styled(Line::raw(part.to_owned()).bold());
         }
     }
 
-    pub fn line(&mut self, text: &str) {
+    pub fn styled(&mut self, line: Line<'static>) {
         self.open = false;
-        self.push(format!("{text}\n").as_bytes());
+        self.lines.push_back(line);
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        while self.lines.len() > MAX_LINES {
+            self.lines.pop_front();
+        }
     }
 
     pub fn clear(&mut self) {
@@ -54,13 +66,7 @@ impl Log {
     /// The newest lines that fit in `rows`.
     pub fn tail(&self, rows: u16) -> Paragraph<'_> {
         let skip = self.lines.len().saturating_sub(rows.into());
-        Paragraph::new(
-            self.lines
-                .iter()
-                .skip(skip)
-                .map(|l| Line::raw(l.as_str()))
-                .collect::<Vec<_>>(),
-        )
+        Paragraph::new(self.lines.iter().skip(skip).cloned().collect::<Vec<_>>())
     }
 }
 
@@ -146,7 +152,8 @@ mod tests {
         log.push(b"o\nthree");
         log.line("SQA: done");
         log.push(b"four\n");
-        assert_eq!(log.lines, ["one", "two", "three", "SQA: done", "four"]);
+        let text: Vec<String> = log.lines.iter().map(ToString::to_string).collect();
+        assert_eq!(text, ["one", "two", "three", "SQA: done", "four"]);
         log.push("x\n".repeat(MAX_LINES + 5).as_bytes());
         assert_eq!(log.lines.len(), MAX_LINES);
     }

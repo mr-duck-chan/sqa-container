@@ -6,7 +6,7 @@ use crossterm::event::KeyCode;
 use futures_util::future::join_all;
 use ratatui::{
     layout::{Constraint, Layout},
-    style::Stylize,
+    style::{Color, Stylize},
     text::Line,
     widgets::{Block, Row, Table, TableState},
 };
@@ -96,19 +96,35 @@ async fn sample((path, manager): &Project) -> Sample {
     sample
 }
 
-/// One finding as `file:line:col severity rule message`.
-fn detail(f: &Value) -> String {
+/// One finding as `severity file:line:col message rule`, colored by severity.
+fn detail(f: &Value) -> Line<'static> {
     let text = |k: &str| f[k].as_str().unwrap_or("-").to_owned();
     let num = |k: &str| f[k].as_u64().map_or("?".into(), |n| n.to_string());
-    format!(
-        "{}:{}:{} {} {} {}",
-        text("file"),
-        num("line"),
-        num("column"),
-        text("severity"),
-        text("rule"),
-        text("message")
-    )
+    let severity = text("severity");
+    let color = if severity == "error" { Color::Red } else { Color::Yellow };
+    Line::from(vec![
+        format!("{severity:<8}").fg(color).bold(),
+        format!("{}:{}:{} ", text("file"), num("line"), num("column")).cyan(),
+        text("message").into(),
+        format!("  {}", text("rule")).dim(),
+    ])
+}
+
+/// Oxlint's JSON summary as `N archivos · E errores · W avisos`.
+fn summary(s: &Value) -> Line<'static> {
+    let count = |k: &str| s[k].as_u64().unwrap_or(0);
+    let paint = |n: u64, text: String, color: Color| match n {
+        0 => text.dim(),
+        _ => text.fg(color).bold(),
+    };
+    let (errors, warnings) = (count("errors"), count("warnings"));
+    Line::from(vec![
+        format!("{} archivos", count("files")).into(),
+        " · ".dim(),
+        paint(errors, format!("{errors} errores"), Color::Red),
+        " · ".dim(),
+        paint(warnings, format!("{warnings} avisos"), Color::Yellow),
+    ])
 }
 
 fn shown(path: &Path) -> String {
@@ -155,8 +171,15 @@ async fn session(
     let mut samples: Vec<Sample> = projects.iter().map(|_| Sample::default()).collect();
     let mut sampling = Box::pin(sample_all(Duration::ZERO));
     let emit = |output: Output<'_>| {
-        let (Output::Stdout(bytes) | Output::Stderr(bytes)) = output;
-        log.borrow_mut().push(bytes);
+        let mut log = log.borrow_mut();
+        match output {
+            // `check` captures Oxlint's report, so stdout only carries its JSON summary.
+            Output::Stdout(bytes) => match serde_json::from_slice::<Value>(bytes) {
+                Ok(s) => log.styled(summary(&s)),
+                Err(_) => log.push(bytes),
+            },
+            Output::Stderr(bytes) => log.push(bytes),
+        }
         Ok(())
     };
     // shortcut: one action at a time across all projects; queue per project if that blocks work.
@@ -327,8 +350,7 @@ async fn session(
                                         let found = ResultStore::open(path)?
                                             .findings(None, severity, false)?;
                                         for f in found.as_array().into_iter().flatten() {
-                                            let line = format!("{}\n", detail(f));
-                                            emit(Output::Stdout(line.as_bytes()))?;
+                                            log.borrow_mut().styled(detail(f));
                                         }
                                     }
                                     format!(", salida {code} en {took:.1?}")

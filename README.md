@@ -111,7 +111,18 @@ cargo run -- register
 
 Elige un proyecto con `↑`/`↓` o `j`/`k`. `s` inicia, `x` detiene y `c`
 sincroniza y analiza con Oxlint, con la salida en el panel inferior. Se
-ejecuta una acción a la vez. `q` sale. Si mueves o borras un proyecto, edita
+ejecuta una acción a la vez. `t` hace lo mismo que `c` con `--type-check`,
+para ver también los diagnósticos de TypeScript de tsrs. `q` sale.
+
+Tras el resumen de `c`, el panel lista cada hallazgo como
+`archivo:línea:columna severidad regla mensaje` según el nivel del proyecto:
+`summary` (solo el resumen), `errors` (por defecto) o `all`. `l` cambia el
+nivel del proyecto elegido y lo guarda en
+`$XDG_STATE_HOME/sqa-container/profiles.json`, que también puedes editar:
+
+```json
+{ "/ruta/al/proyecto": "all" }
+``` Si mueves o borras un proyecto, edita
 el archivo de registro para quitar su ruta.
 
 ### Sincronizar el código

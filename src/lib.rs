@@ -9,4 +9,5 @@ pub use store::ResultStore;
 
 mod findings;
 
+pub mod profile;
 pub mod registry;

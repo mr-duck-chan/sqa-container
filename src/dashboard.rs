@@ -10,10 +10,11 @@ use ratatui::{
     text::Line,
     widgets::{Block, Row, Table, TableState},
 };
+use serde_json::Value;
 use sqa_container::{
     ResultStore,
     docker::{DockerManager, Output, Result},
-    registry,
+    profile, registry,
 };
 use std::{
     cell::RefCell,
@@ -93,6 +94,21 @@ async fn sample((path, manager): &Project) -> Sample {
         }
     }
     sample
+}
+
+/// One finding as `file:line:col severity rule message`.
+fn detail(f: &Value) -> String {
+    let text = |k: &str| f[k].as_str().unwrap_or("-").to_owned();
+    let num = |k: &str| f[k].as_u64().map_or("?".into(), |n| n.to_string());
+    format!(
+        "{}:{}:{} {} {} {}",
+        text("file"),
+        num("line"),
+        num("column"),
+        text("severity"),
+        text("rule"),
+        text("message")
+    )
 }
 
 fn shown(path: &Path) -> String {
@@ -195,7 +211,7 @@ async fn session(
             frame.render_widget(log.borrow().tail(inner.height), inner);
             let help = match confirm {
                 true => "s confirmar · cualquier otra tecla cancela",
-                false => "↑/↓ elegir · s iniciar · x detener · c analizar · d eliminar · q salir",
+                false => "↑/↓ elegir · s iniciar · x detener · c analizar · t con tipos · l nivel · d eliminar · q salir",
             };
             frame.render_widget(Line::from(help).dim(), foot);
         })?;
@@ -242,6 +258,7 @@ async fn session(
                     action = Some(Box::pin(async move {
                         manager.remove().await?;
                         registry::unregister(path)?;
+                        profile::forget(path)?;
                         Ok(format!("{name} eliminado"))
                     }));
                     continue;
@@ -256,6 +273,15 @@ async fn session(
                     Some(KeyCode::Up | KeyCode::Char('k')) => {
                         table.select(Some(selected.saturating_sub(1)));
                     }
+                    Some(KeyCode::Char('l')) => {
+                        let name = shown(path);
+                        status = match profile::level(path)
+                            .and_then(|l| profile::set_level(path, l.next()).map(|()| l.next()))
+                        {
+                            Ok(level) => format!("nivel de {name}: {}", level.name()),
+                            Err(error) => format!("error: {error}"),
+                        };
+                    }
                     Some(KeyCode::Char('d')) => {
                         if action.is_some() {
                             status = "espera a que termine la acción en curso".into();
@@ -269,7 +295,7 @@ async fn session(
                             );
                         }
                     }
-                    Some(KeyCode::Char(key @ ('s' | 'x' | 'c'))) => {
+                    Some(KeyCode::Char(key @ ('s' | 'x' | 'c' | 't'))) => {
                         if action.is_some() {
                             status = "espera a que termine la acción en curso".into();
                             continue;
@@ -282,7 +308,8 @@ async fn session(
                         let (verb, done) = match key {
                             's' => ("iniciando", "iniciado"),
                             'x' => ("deteniendo", "detenido"),
-                            _ => ("analizando", "analizado"),
+                            'c' => ("analizando", "analizado"),
+                            _ => ("analizando con tipos", "analizado con tipos"),
                         };
                         status = format!("{verb} {name}");
                         log.borrow_mut().line(&format!("SQA: {status}"));
@@ -291,7 +318,19 @@ async fn session(
                             let detail = match key {
                                 's' => manager.start().await.map(|()| String::new())?,
                                 'x' => manager.stop().await.map(|()| String::new())?,
-                                _ => format!(", salida {}", check(path, false, emit).await?),
+                                _ => {
+                                    let level = profile::level(path)?;
+                                    let code = check(path, key == 't', emit).await?;
+                                    if let Some(severity) = level.severity() {
+                                        let found = ResultStore::open(path)?
+                                            .findings(None, severity, false)?;
+                                        for f in found.as_array().into_iter().flatten() {
+                                            let line = format!("{}\n", detail(f));
+                                            emit(Output::Stdout(line.as_bytes()))?;
+                                        }
+                                    }
+                                    format!(", salida {code}")
+                                }
                             };
                             Ok(format!("{name} {done}{detail}"))
                         }));

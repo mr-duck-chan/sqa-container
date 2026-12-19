@@ -1,7 +1,7 @@
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use futures_util::StreamExt;
 use ratatui::{
-    DefaultTerminal,
+    DefaultTerminal, Frame,
     layout::{Constraint, Layout},
     style::Stylize,
     text::Line,
@@ -50,6 +50,18 @@ impl Log {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+
+    /// The newest lines that fit in `rows`.
+    pub fn tail(&self, rows: u16) -> Paragraph<'_> {
+        let skip = self.lines.len().saturating_sub(rows.into());
+        Paragraph::new(
+            self.lines
+                .iter()
+                .skip(skip)
+                .map(|l| Line::raw(l.as_str()))
+                .collect::<Vec<_>>(),
+        )
+    }
 }
 
 /// Full-screen terminal; dropping it restores the shell.
@@ -66,8 +78,13 @@ impl Screen {
         })
     }
 
+    pub fn render(&mut self, view: impl FnOnce(&mut Frame)) -> io::Result<()> {
+        self.terminal.draw(view)?;
+        Ok(())
+    }
+
     pub fn draw(&mut self, status: &str, log: &Log) -> io::Result<()> {
-        self.terminal.draw(|frame| {
+        self.render(|frame| {
             let [head, body, foot] = Layout::vertical([
                 Constraint::Length(1),
                 Constraint::Fill(1),
@@ -75,26 +92,19 @@ impl Screen {
             ])
             .areas(frame.area());
             frame.render_widget(Line::from(status).bold().reversed(), head);
-            let skip = log.lines.len().saturating_sub(body.height.into());
-            let lines: Vec<Line> = log
-                .lines
-                .iter()
-                .skip(skip)
-                .map(|l| Line::raw(l.as_str()))
-                .collect();
-            frame.render_widget(Paragraph::new(lines), body);
+            frame.render_widget(log.tail(body.height), body);
             frame.render_widget(
                 Line::from("r reejecutar · p pausar/reanudar · c limpiar · q salir").dim(),
                 foot,
             );
-        })?;
-        Ok(())
+        })
     }
 
     /// Next key press; `None` for other events (such as a resize) that only need a redraw.
-    pub async fn key(&mut self) -> io::Result<Option<Key>> {
+    /// Raw mode turns Ctrl-C into a key press instead of SIGINT, so it is reported as Esc.
+    pub async fn press(&mut self) -> io::Result<Option<KeyCode>> {
         let Some(event) = self.keys.next().await else {
-            return Ok(Some(Key::Quit));
+            return Ok(Some(KeyCode::Esc));
         };
         let Event::Key(key) = event? else {
             return Ok(None);
@@ -102,14 +112,18 @@ impl Screen {
         if key.kind != KeyEventKind::Press {
             return Ok(None);
         }
-        // Raw mode turns Ctrl-C into a key press instead of SIGINT.
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        Ok(match key.code {
-            KeyCode::Char('c') if ctrl => Some(Key::Quit),
-            KeyCode::Char('q') | KeyCode::Esc => Some(Key::Quit),
-            KeyCode::Char('r') => Some(Key::Rerun),
-            KeyCode::Char('p') => Some(Key::Pause),
-            KeyCode::Char('c') => Some(Key::Clear),
+        Ok(Some(match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => KeyCode::Esc,
+            code => code,
+        }))
+    }
+
+    pub async fn key(&mut self) -> io::Result<Option<Key>> {
+        Ok(match self.press().await? {
+            Some(KeyCode::Char('q') | KeyCode::Esc) => Some(Key::Quit),
+            Some(KeyCode::Char('r')) => Some(Key::Rerun),
+            Some(KeyCode::Char('p')) => Some(Key::Pause),
+            Some(KeyCode::Char('c')) => Some(Key::Clear),
             _ => None,
         })
     }

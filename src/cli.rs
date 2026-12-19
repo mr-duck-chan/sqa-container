@@ -39,6 +39,8 @@ pub enum Cli {
         #[arg(long)]
         summary: bool,
     },
+    /// Muestra y controla todos los proyectos iniciados con start.
+    Dashboard,
     /// Consulta el historial local de ejecuciones.
     Results {
         #[command(flatten)]

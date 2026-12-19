@@ -1,4 +1,5 @@
 mod cli;
+mod dashboard;
 mod tui;
 mod watch;
 
@@ -7,6 +8,7 @@ use cli::Cli;
 use sqa_container::{
     Executor, Job, ResultStore, Source,
     docker::{DockerManager, LiveSync, Output, Result},
+    registry,
 };
 use std::{
     io::{self, Write},
@@ -61,6 +63,28 @@ async fn run_one(
     Ok((job, outcome))
 }
 
+fn oxlint() -> Job {
+    Job {
+        source: Source::OnDemand,
+        program: "oxlint".into(),
+        args: ["--threads", "1", "--format", "json", "."]
+            .map(String::from)
+            .into(),
+        background: false,
+    }
+}
+
+/// Sync and analyze once, returning Oxlint's exit code.
+async fn check(path: &Path, emit: &dyn Fn(Output<'_>) -> io::Result<()>) -> Result<u8> {
+    let mut store = ResultStore::open(path)?;
+    let manager = DockerManager::connect(path).await?;
+    LiveSync::new(&manager).sync_if_changed().await?;
+    let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
+    run_one(&mut executor, oxlint(), Some(&mut store), emit)
+        .await?
+        .1
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<ExitCode> {
     let manager = match Cli::parse() {
@@ -78,25 +102,16 @@ async fn main() -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Cli::Check { project, watch } => {
-            let path = &project.path;
-            let job = Job {
-                source: Source::OnDemand,
-                program: "oxlint".into(),
-                args: ["--threads", "1", "--format", "json", "."]
-                    .map(String::from)
-                    .into(),
-                background: false,
-            };
-            let mut store = ResultStore::open(path)?;
             if watch {
-                watch::watch(path, job, Some(store)).await?;
+                let store = ResultStore::open(&project.path)?;
+                watch::watch(&project.path, oxlint(), Some(store)).await?;
                 return Ok(ExitCode::SUCCESS);
             }
-            let manager = DockerManager::connect(path).await?;
-            LiveSync::new(&manager).sync_if_changed().await?;
-            let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
-            let (_, code) = run_one(&mut executor, job, Some(&mut store), &print).await?;
-            return Ok(ExitCode::from(code?));
+            return Ok(ExitCode::from(check(&project.path, &print).await?));
+        }
+        Cli::Dashboard => {
+            dashboard::dashboard().await?;
+            return Ok(ExitCode::SUCCESS);
         }
         Cli::Results { project, id } => {
             results(&project.path, id)?;
@@ -117,6 +132,7 @@ async fn main() -> Result<ExitCode> {
         Cli::Start(project) => {
             let manager = DockerManager::connect(&project.path).await?;
             manager.start().await?;
+            registry::register(&project.path)?;
             manager
         }
         Cli::Stop(project) => {

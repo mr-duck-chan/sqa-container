@@ -1,0 +1,57 @@
+//! Projects started with SQA, listed one canonical path per line.
+use crate::{docker::Result, store::state_dir};
+use std::{
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+};
+
+const FILE: &str = "projects";
+
+pub fn register(project: &Path) -> Result<()> {
+    add(&state_dir()?.join(FILE), &project.canonicalize()?)
+}
+
+pub fn projects() -> Result<Vec<PathBuf>> {
+    list(&state_dir()?.join(FILE))
+}
+
+fn add(file: &Path, root: &Path) -> Result<()> {
+    let line = root
+        .to_str()
+        .filter(|s| !s.contains('\n'))
+        .ok_or("la ruta del proyecto no se puede registrar")?;
+    if list(file)?.iter().any(|known| known == root) {
+        return Ok(());
+    }
+    writeln!(
+        OpenOptions::new().create(true).append(true).open(file)?,
+        "{line}"
+    )?;
+    Ok(())
+}
+
+fn list(file: &Path) -> Result<Vec<PathBuf>> {
+    match fs::read_to_string(file) {
+        Ok(text) => Ok(text
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[test]
+fn registers_each_project_once() {
+    let file = std::env::temp_dir().join(format!("sqa-registry-{}", std::process::id()));
+    let _ = fs::remove_file(&file);
+    assert!(list(&file).unwrap().is_empty());
+    add(&file, Path::new("/a")).unwrap();
+    add(&file, Path::new("/b")).unwrap();
+    add(&file, Path::new("/a")).unwrap();
+    assert!(add(&file, Path::new("/x\ny")).is_err());
+    assert_eq!(list(&file).unwrap(), [Path::new("/a"), Path::new("/b")]);
+    fs::remove_file(file).unwrap();
+}

@@ -8,12 +8,16 @@ use crate::node::NodeImage;
 use bollard::{
     Docker,
     errors::Error,
-    models::{ContainerCreateBody, ContainerInspectResponse, HostConfig, ImageInspect},
+    models::{
+        ContainerCreateBody, ContainerInspectResponse, ContainerStatsResponse, HostConfig,
+        ImageInspect,
+    },
     query_parameters::{
         BuildImageOptionsBuilder, CreateContainerOptionsBuilder, InspectImageOptions,
+        StatsOptionsBuilder,
     },
 };
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -32,6 +36,54 @@ const BUILD_FILES: &[(&str, &[u8])] = &[
 ];
 const OWNER: &str = "sqa.project";
 const RUNTIME: &str = "youki";
+
+/// Resource use of a running lab.
+#[derive(Debug, PartialEq)]
+pub struct Usage {
+    /// Percent of one CPU.
+    pub cpu: f64,
+    pub memory: u64,
+    pub limit: u64,
+}
+
+impl From<&ContainerStatsResponse> for Usage {
+    fn from(stats: &ContainerStatsResponse) -> Self {
+        let cpu = |s: &Option<bollard::models::ContainerCpuStats>| {
+            let s = s.as_ref();
+            (
+                s.and_then(|s| s.cpu_usage.as_ref()?.total_usage)
+                    .unwrap_or(0),
+                s.and_then(|s| s.system_cpu_usage).unwrap_or(0),
+            )
+        };
+        let (now, system) = cpu(&stats.cpu_stats);
+        let (before, system_before) = cpu(&stats.precpu_stats);
+        let cpus = stats
+            .cpu_stats
+            .as_ref()
+            .and_then(|s| s.online_cpus)
+            .unwrap_or(1);
+        let system_delta = system.saturating_sub(system_before);
+        let memory = stats.memory_stats.as_ref();
+        // Same as `docker stats`: page cache that can be reclaimed is not counted.
+        let cache = memory
+            .and_then(|m| m.stats.as_ref())
+            .and_then(|s| s.get("inactive_file").or(s.get("total_inactive_file")))
+            .copied()
+            .unwrap_or(0);
+        Self {
+            cpu: match system_delta {
+                0 => 0.0,
+                d => now.saturating_sub(before) as f64 / d as f64 * f64::from(cpus) * 100.0,
+            },
+            memory: memory
+                .and_then(|m| m.usage)
+                .unwrap_or(0)
+                .saturating_sub(cache),
+            limit: memory.and_then(|m| m.limit).unwrap_or(0),
+        }
+    }
+}
 
 pub struct DockerManager {
     docker: Docker,
@@ -85,6 +137,21 @@ impl DockerManager {
             return Err(format!("{} ya existe y no pertenece al proyecto", self.name).into());
         }
         Ok(Some(container))
+    }
+
+    /// One sample, which Docker takes over about a second to compute CPU use.
+    pub async fn usage(&self) -> Result<Usage> {
+        let options = StatsOptionsBuilder::new()
+            .stream(false)
+            .one_shot(false)
+            .build();
+        let stats = self
+            .docker
+            .stats(&self.name, Some(options))
+            .next()
+            .await
+            .ok_or("Docker no devolvió estadísticas")??;
+        Ok(Usage::from(&stats))
     }
 
     async fn live_container_id(&self) -> Result<String> {
@@ -250,4 +317,40 @@ fn uses_youki_and_a_project_volume_without_host_paths() {
     assert_eq!(host.runtime.as_deref(), Some("youki"));
     assert_eq!(host.binds.unwrap(), ["sqa-test-data:/workspace"]);
     assert!(host.mounts.is_none());
+}
+
+#[test]
+fn computes_usage_like_docker_stats() {
+    use bollard::models::{ContainerCpuStats, ContainerCpuUsage, ContainerMemoryStats};
+    let cpu = |total, system| {
+        Some(ContainerCpuStats {
+            cpu_usage: Some(ContainerCpuUsage {
+                total_usage: Some(total),
+                ..Default::default()
+            }),
+            system_cpu_usage: Some(system),
+            online_cpus: Some(4),
+            ..Default::default()
+        })
+    };
+    let stats = ContainerStatsResponse {
+        cpu_stats: cpu(300, 2_000),
+        precpu_stats: cpu(100, 1_000),
+        memory_stats: Some(ContainerMemoryStats {
+            usage: Some(500),
+            limit: Some(2_000),
+            stats: Some([("inactive_file".into(), 100)].into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        Usage::from(&stats),
+        Usage {
+            cpu: 80.0,
+            memory: 400,
+            limit: 2_000
+        }
+    );
+    assert_eq!(Usage::from(&ContainerStatsResponse::default()).cpu, 0.0);
 }

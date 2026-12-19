@@ -31,6 +31,23 @@ impl Capture {
     }
 }
 
+pub(crate) fn state_dir() -> Result<PathBuf> {
+    let state = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::home_dir().map(|home| home.join(".local/state")))
+        .ok_or("no se encontró el directorio de estado del usuario")?;
+    let dir = state.join("sqa-container");
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&dir)?;
+    Ok(dir)
+}
+
 pub struct ResultStore(pub(crate) Connection);
 
 impl ResultStore {
@@ -39,20 +56,7 @@ impl ResultStore {
     }
 
     pub(crate) fn for_name(name: &str) -> Result<Self> {
-        let state = env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| env::home_dir().map(|home| home.join(".local/state")))
-            .ok_or("no se encontró el directorio de estado del usuario")?;
-        let dir = state.join("sqa-container");
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.recursive(true).create(&dir)?;
-        Self::connect(&dir.join(format!("{name}.sqlite3")))
+        Self::connect(&state_dir()?.join(format!("{name}.sqlite3")))
     }
 
     pub(crate) fn connect(path: &Path) -> Result<Self> {

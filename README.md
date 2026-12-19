@@ -82,6 +82,22 @@ construcción. SQA reutiliza la imagen por etiqueta de Node y huella de esos
 cuatro archivos. La primera construcción requiere acceso al registro de
 imágenes y a npm.
 
+### Supervisar varios proyectos
+
+`start` registra la ruta canónica del proyecto en
+`$XDG_STATE_HOME/sqa-container/projects`. `dashboard` lista todos los
+proyectos registrados con su estado, CPU (porcentaje de un núcleo), RAM sin
+caché de archivos y los hallazgos del último análisis. Se actualiza cada 2 s.
+
+```sh
+cargo run -- dashboard
+```
+
+Elige un proyecto con `↑`/`↓` o `j`/`k`. `s` inicia, `x` detiene y `c`
+sincroniza y analiza con Oxlint, con la salida en el panel inferior. Se
+ejecuta una acción a la vez. `q` sale. Si mueves o borras un proyecto, edita
+el archivo de registro para quitar su ruta.
+
 ### Sincronizar el código
 
 Con el laboratorio activo, ejecuta `sync` para copiar el estado actual del

@@ -8,3 +8,5 @@ mod store;
 pub use store::ResultStore;
 
 mod findings;
+
+pub mod registry;

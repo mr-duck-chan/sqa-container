@@ -9,14 +9,18 @@ use ratatui::{
 };
 use std::{collections::VecDeque, io};
 
-// shortcut: older output is dropped, add scrollback if users need to scroll up.
+// shortcut: output older than this is dropped, raise it if users scroll back further.
 const MAX_LINES: usize = 2000;
+/// Lines moved per PgUp/PgDn.
+const STEP: usize = 10;
 
 pub enum Key {
     Rerun,
     Pause,
     Clear,
     Quit,
+    /// `true` scrolls up.
+    Scroll(bool),
 }
 
 /// Program output kept as lines; a chunk may end mid-line.
@@ -24,6 +28,8 @@ pub enum Key {
 pub struct Log {
     lines: VecDeque<Line<'static>>,
     open: bool,
+    /// Lines hidden below the view; 0 follows new output.
+    scroll: usize,
 }
 
 impl Log {
@@ -33,11 +39,10 @@ impl Log {
             let text = piece.trim_end_matches(['\n', '\r']).to_owned();
             match self.lines.back_mut() {
                 Some(last) if self.open => last.push_span(text),
-                _ => self.lines.push_back(Line::raw(text)),
+                _ => self.add(Line::raw(text)),
             }
             self.open = !piece.ends_with('\n');
         }
-        self.trim();
     }
 
     /// A status line from SQA itself, shown bold.
@@ -49,24 +54,44 @@ impl Log {
 
     pub fn styled(&mut self, line: Line<'static>) {
         self.open = false;
-        self.lines.push_back(line);
-        self.trim();
+        self.add(line);
     }
 
-    fn trim(&mut self) {
+    fn add(&mut self, line: Line<'static>) {
+        // Keeps a scrolled-up view on the same lines while output arrives.
+        if self.scroll > 0 {
+            self.scroll += 1;
+        }
+        self.lines.push_back(line);
         while self.lines.len() > MAX_LINES {
             self.lines.pop_front();
         }
+    }
+
+    pub fn scroll(&mut self, up: bool) {
+        self.scroll = match up {
+            true => self.scroll + STEP,
+            false => self.scroll.saturating_sub(STEP),
+        };
     }
 
     pub fn clear(&mut self) {
         *self = Self::default();
     }
 
-    /// The newest lines that fit in `rows`.
-    pub fn tail(&self, rows: u16) -> Paragraph<'_> {
-        let skip = self.lines.len().saturating_sub(rows.into());
-        Paragraph::new(self.lines.iter().skip(skip).cloned().collect::<Vec<_>>())
+    /// The lines that fit in `rows`, `scroll` lines up from the newest.
+    pub fn tail(&mut self, rows: u16) -> Paragraph<'_> {
+        let rows = usize::from(rows);
+        self.scroll = self.scroll.min(self.lines.len().saturating_sub(rows));
+        let skip = self.lines.len().saturating_sub(rows + self.scroll);
+        Paragraph::new(
+            self.lines
+                .iter()
+                .skip(skip)
+                .take(rows)
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
     }
 }
 
@@ -89,7 +114,7 @@ impl Screen {
         Ok(())
     }
 
-    pub fn draw(&mut self, status: &str, log: &Log) -> io::Result<()> {
+    pub fn draw(&mut self, status: &str, log: &mut Log) -> io::Result<()> {
         self.render(|frame| {
             let [head, body, foot] = Layout::vertical([
                 Constraint::Length(1),
@@ -100,7 +125,7 @@ impl Screen {
             frame.render_widget(Line::from(status).bold().reversed(), head);
             frame.render_widget(log.tail(body.height), body);
             frame.render_widget(
-                Line::from("r reejecutar · p pausar/reanudar · c limpiar · q salir").dim(),
+                Line::from("r reejecutar · p pausar/reanudar · c limpiar · RePág/AvPág desplazar · q salir").dim(),
                 foot,
             );
         })
@@ -130,6 +155,8 @@ impl Screen {
             Some(KeyCode::Char('r')) => Some(Key::Rerun),
             Some(KeyCode::Char('p')) => Some(Key::Pause),
             Some(KeyCode::Char('c')) => Some(Key::Clear),
+            Some(KeyCode::PageUp) => Some(Key::Scroll(true)),
+            Some(KeyCode::PageDown) => Some(Key::Scroll(false)),
             _ => None,
         })
     }
@@ -156,5 +183,20 @@ mod tests {
         assert_eq!(text, ["one", "two", "three", "SQA: done", "four"]);
         log.push("x\n".repeat(MAX_LINES + 5).as_bytes());
         assert_eq!(log.lines.len(), MAX_LINES);
+    }
+
+    #[test]
+    fn scrolls_and_holds_the_view() {
+        let mut log = Log::default();
+        log.push("x\n".repeat(30).as_bytes());
+        log.scroll(true);
+        log.push(b"new\n");
+        assert_eq!(log.scroll, STEP + 1);
+        log.scroll(true);
+        log.scroll(true);
+        let _ = log.tail(5);
+        assert_eq!(log.scroll, 31 - 5);
+        log.scroll(false);
+        assert_eq!(log.scroll, 31 - 5 - STEP);
     }
 }

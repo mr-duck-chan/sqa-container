@@ -98,7 +98,7 @@ pub async fn watch(
             let pause = if paused { " · en pausa" } else { "" };
             screen.draw(
                 &format!("{} · {status}{pause}", manager.name()),
-                &log.borrow(),
+                &mut log.borrow_mut(),
             )
         }
         None => Ok(()),
@@ -130,6 +130,7 @@ pub async fn watch(
                             Some(Key::Rerun) => forced = true,
                             Some(Key::Pause) => paused = !paused,
                             Some(Key::Clear) => log.borrow_mut().clear(),
+                            Some(Key::Scroll(up)) => log.borrow_mut().scroll(up),
                             None => {}
                         },
                         _ = frames.tick(), if tui => {}
@@ -165,6 +166,7 @@ pub async fn watch(
                     }
                     Some(Key::Pause) => paused = true,
                     Some(Key::Clear) => log.borrow_mut().clear(),
+                    Some(Key::Scroll(up)) => log.borrow_mut().scroll(up),
                     None => {}
                 },
                 changed = changes(&mut events), if !paused => {

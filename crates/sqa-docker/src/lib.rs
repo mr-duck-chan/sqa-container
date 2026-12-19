@@ -18,7 +18,18 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const DOCKERFILE: &[u8] = include_bytes!("../Dockerfile");
+const BUILD_FILES: &[(&str, &[u8])] = &[
+    ("Dockerfile", include_bytes!("../Dockerfile")),
+    (
+        "tools/package.json",
+        include_bytes!("../../../tools/package.json"),
+    ),
+    ("tools/bun.lock", include_bytes!("../../../tools/bun.lock")),
+    (
+        "tools/oxlint/.oxlintrc.json",
+        include_bytes!("../../../tools/oxlint/.oxlintrc.json"),
+    ),
+];
 const OWNER: &str = "sqa.project";
 const RUNTIME: &str = "youki";
 
@@ -126,10 +137,12 @@ impl DockerManager {
             }) => {
                 // The project never enters the build context.
                 let mut context = tar::Builder::new(Vec::new());
-                let mut header = tar::Header::new_gnu();
-                header.set_size(DOCKERFILE.len() as u64);
-                header.set_mode(0o644);
-                context.append_data(&mut header, "Dockerfile", DOCKERFILE)?;
+                for &(path, contents) in BUILD_FILES {
+                    let mut header = tar::Header::new_gnu();
+                    header.set_size(contents.len() as u64);
+                    header.set_mode(0o644);
+                    context.append_data(&mut header, path, contents)?;
+                }
                 let options = BuildImageOptionsBuilder::new()
                     .dockerfile("Dockerfile")
                     .t(image)
@@ -191,7 +204,13 @@ impl DockerManager {
 }
 
 fn image_name(node: &NodeImage) -> String {
-    let hash = Sha256::digest(DOCKERFILE);
+    let mut digest = Sha256::new();
+    for &(path, contents) in BUILD_FILES {
+        digest.update(path);
+        digest.update((contents.len() as u64).to_be_bytes());
+        digest.update(contents);
+    }
+    let hash = digest.finalize();
     let revision = u64::from_be_bytes(hash[..8].try_into().unwrap());
     format!("sqa-lab:{}-{revision:016x}", node.tag)
 }

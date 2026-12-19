@@ -1,11 +1,14 @@
 ARG NODE_TAG=lts-bookworm-slim
 FROM oven/bun:1.4.5-slim AS tools
 WORKDIR /opt/sqa
-RUN echo '{}' > package.json && bun add --ignore-scripts --exact oxlint@1.98.0
+COPY tools/package.json tools/bun.lock ./
+RUN bun install --frozen-lockfile --ignore-scripts
 
 FROM node:${NODE_TAG}
 COPY --from=tools /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=tools /opt/sqa /opt/sqa
+# Oxlint uses the nearest config. Keep the fallback outside the /workspace volume.
+COPY tools/oxlint/.oxlintrc.json /.oxlintrc.json
 # Bun can exit before flushing large diagnostics to a pipe.
 RUN printf '%s\n' '#!/bin/sh' \
     'out=$(mktemp) || exit 2' \

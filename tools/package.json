@@ -1,0 +1,7 @@
+{
+  "name": "sqa-tools",
+  "private": true,
+  "dependencies": {
+    "oxlint": "1.98.0"
+  }
+}

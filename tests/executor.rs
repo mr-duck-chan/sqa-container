@@ -93,6 +93,10 @@ async fn executes_inside_a_disposable_lab() -> Result<()> {
 async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<()> {
     assert_eq!(run(&root, &["true"]).status.code(), Some(125));
     manager.sync().await?;
+    assert_eq!(
+        run(&root, &["cat", "/.oxlintrc.json"]).stdout,
+        include_bytes!("../tools/oxlint/.oxlintrc.json")
+    );
     assert_eq!(run(&root, &["bun", "--version"]).stdout, b"1.4.5\n");
     let lint = run(&root, &["oxlint", "--format", "json", "example.ts"]);
     assert!(lint.status.success(), "{lint:?}");
@@ -226,6 +230,12 @@ fn check_findings(root: &Path) -> Result<()> {
     fs::write(root.join(".oxlintrc.json"), "invalid")?;
     assert!(!check().status.success());
     assert_eq!(findings(&["--summary"])["total"], 301);
+    fs::write(
+        root.join(".oxlintrc.json"),
+        r#"{"rules":{"no-debugger":"off"}}"#,
+    )?;
+    assert_eq!(check().status.code(), Some(1));
+    assert_eq!(findings(&["--summary"])["total"], 1);
     fs::remove_file(root.join(".oxlintrc.json"))?;
     fs::remove_file(root.join("broken.ts"))?;
     fs::write(root.join("example.ts"), "export const value = 1;")?;

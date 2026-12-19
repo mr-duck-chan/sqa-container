@@ -61,12 +61,26 @@ Los hallazgos se extraen del informe completo y pueden contener código sensible
 Los comandos genéricos `run` y `watch` conservan su salida original y no
 actualizan `findings`.
 
-El primer arranque construye una imagen local `sqa-lab` con el
-[Dockerfile del laboratorio](crates/sqa-docker/Dockerfile). Docker recibe
-solo el Dockerfile. Bun 1.4.5 instala y ejecuta Oxlint 1.98.0 desde
-`/opt/sqa`. El proyecto conserva su versión de Node y sus archivos de
-dependencias. La imagen se reutiliza por etiqueta de Node y huella del
-Dockerfile. El primer arranque requiere acceso al registro de imágenes y a npm.
+### Herramientas del laboratorio
+
+| Archivo | Función |
+| --- | --- |
+| [tools/package.json](tools/package.json) | Fija la versión de Oxlint. |
+| [tools/bun.lock](tools/bun.lock) | Fija las dependencias que instala Bun con `--frozen-lockfile`. |
+| [tools/oxlint/.oxlintrc.json](tools/oxlint/.oxlintrc.json) | Activa `correctness` como advertencia con los plugins Unicorn, TypeScript y OXC. |
+
+El [Dockerfile](crates/sqa-docker/Dockerfile) fija la versión de Bun e instala
+las herramientas en `/opt/sqa`. Copia las reglas de SQA a `/.oxlintrc.json`,
+fuera del volumen del proyecto. Si el proyecto incluye su propio
+`.oxlintrc.json`, Oxlint usa esa configuración más cercana.
+
+Para actualizar Oxlint, fija la nueva versión en `tools/package.json` y
+ejecuta `bun install --lockfile-only --ignore-scripts` desde `tools/`.
+Vuelve a compilar SQA tras cambiar cualquiera de estos archivos. El binario
+incluye solo el Dockerfile y los tres archivos de la tabla como contexto de
+construcción. SQA reutiliza la imagen por etiqueta de Node y huella de esos
+cuatro archivos. La primera construcción requiere acceso al registro de
+imágenes y a npm.
 
 ### Sincronizar el código
 

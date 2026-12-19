@@ -1,4 +1,10 @@
-use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::{
+    event::{
+        DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEventKind,
+        KeyModifiers, MouseEventKind,
+    },
+    execute,
+};
 use futures_util::StreamExt;
 use ratatui::{
     DefaultTerminal, Frame,
@@ -11,8 +17,8 @@ use std::{collections::VecDeque, io};
 
 // shortcut: output older than this is dropped, raise it if users scroll back further.
 const MAX_LINES: usize = 2000;
-/// Lines moved per PgUp/PgDn.
-const STEP: usize = 10;
+/// Lines moved per PgUp/PgDn or mouse wheel notch.
+const STEP: usize = 3;
 
 pub enum Key {
     Rerun,
@@ -103,10 +109,13 @@ pub struct Screen {
 
 impl Screen {
     pub fn new() -> io::Result<Self> {
-        Ok(Self {
+        let screen = Self {
             terminal: ratatui::try_init()?,
             keys: EventStream::new(),
-        })
+        };
+        // Capturing the wheel means text selection needs Shift (Option in iTerm/Terminal.app) held.
+        execute!(io::stdout(), EnableMouseCapture)?;
+        Ok(screen)
     }
 
     pub fn render(&mut self, view: impl FnOnce(&mut Frame)) -> io::Result<()> {
@@ -125,7 +134,7 @@ impl Screen {
             frame.render_widget(Line::from(status).bold().reversed(), head);
             frame.render_widget(log.tail(body.height), body);
             frame.render_widget(
-                Line::from("r reejecutar · p pausar/reanudar · c limpiar · RePág/AvPág desplazar · q salir").dim(),
+                Line::from("r reejecutar · p pausar/reanudar · c limpiar · rueda/RePág/AvPág desplazar · q salir").dim(),
                 foot,
             );
         })
@@ -133,12 +142,21 @@ impl Screen {
 
     /// Next key press; `None` for other events (such as a resize) that only need a redraw.
     /// Raw mode turns Ctrl-C into a key press instead of SIGINT, so it is reported as Esc.
+    /// The mouse wheel is reported as PgUp/PgDn.
     pub async fn press(&mut self) -> io::Result<Option<KeyCode>> {
         let Some(event) = self.keys.next().await else {
             return Ok(Some(KeyCode::Esc));
         };
-        let Event::Key(key) = event? else {
-            return Ok(None);
+        let key = match event? {
+            Event::Key(key) => key,
+            Event::Mouse(mouse) => {
+                return Ok(match mouse.kind {
+                    MouseEventKind::ScrollUp => Some(KeyCode::PageUp),
+                    MouseEventKind::ScrollDown => Some(KeyCode::PageDown),
+                    _ => None,
+                });
+            }
+            _ => return Ok(None),
         };
         if key.kind != KeyEventKind::Press {
             return Ok(None);
@@ -164,6 +182,7 @@ impl Screen {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
         ratatui::restore();
     }
 }
@@ -192,8 +211,9 @@ mod tests {
         log.scroll(true);
         log.push(b"new\n");
         assert_eq!(log.scroll, STEP + 1);
-        log.scroll(true);
-        log.scroll(true);
+        for _ in 0..20 {
+            log.scroll(true);
+        }
         let _ = log.tail(5);
         assert_eq!(log.scroll, 31 - 5);
         log.scroll(false);

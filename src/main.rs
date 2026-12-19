@@ -1,4 +1,5 @@
 mod cli;
+mod tui;
 mod watch;
 
 use clap::Parser;
@@ -23,10 +24,18 @@ fn results(project: &Path, id: Option<i64>) -> Result<()> {
     Ok(())
 }
 
+fn print(output: Output<'_>) -> io::Result<()> {
+    match output {
+        Output::Stdout(bytes) => io::stdout().write_all(bytes),
+        Output::Stderr(bytes) => io::stderr().write_all(bytes),
+    }
+}
+
 async fn run_one(
     executor: &mut Executor<'_>,
     job: Job,
     store: Option<&mut ResultStore>,
+    emit: &dyn Fn(Output<'_>) -> io::Result<()>,
 ) -> Result<(Job, Result<u8>)> {
     let scan = match store {
         Some(db) => Some((db.begin_oxlint()?, db)),
@@ -38,15 +47,14 @@ async fn run_one(
     let mut results = executor
         .run(|_, output| match output {
             Output::Stdout(bytes) if scan.is_some() => report.borrow_mut().write_all(bytes),
-            Output::Stdout(bytes) => io::stdout().write_all(bytes),
-            Output::Stderr(bytes) => io::stderr().write_all(bytes),
+            output => emit(output),
         })
         .await;
     let (job, outcome) = results.pop().ok_or("trabajo sin resultado")?;
     let outcome = outcome.and_then(|code| {
         if let Some((generation, db)) = scan {
             let summary = db.publish_oxlint(generation, code, &report.into_inner())?;
-            println!("{summary}");
+            emit(Output::Stdout(format!("{summary}\n").as_bytes()))?;
         }
         Ok(code)
     });
@@ -87,7 +95,7 @@ async fn main() -> Result<ExitCode> {
             let manager = DockerManager::connect(path).await?;
             LiveSync::new(&manager).sync_if_changed().await?;
             let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
-            let (_, code) = run_one(&mut executor, job, Some(&mut store)).await?;
+            let (_, code) = run_one(&mut executor, job, Some(&mut store), &print).await?;
             return Ok(ExitCode::from(code?));
         }
         Cli::Results { project, id } => {
@@ -103,7 +111,7 @@ async fn main() -> Result<ExitCode> {
             let (path, job) = exec.into_parts();
             let manager = DockerManager::connect(&path).await?;
             let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
-            let (_, code) = run_one(&mut executor, job, None).await?;
+            let (_, code) = run_one(&mut executor, job, None, &print).await?;
             return Ok(ExitCode::from(code?));
         }
         Cli::Start(project) => {

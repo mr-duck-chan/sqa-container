@@ -1,13 +1,26 @@
-use crate::run_one;
+use crate::{
+    print, run_one,
+    tui::{Key, Log, Screen},
+};
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use sqa_container::{
     Executor, Job, ResultStore, Source,
-    docker::{DockerManager, LiveSync, Result, excluded},
+    docker::{DockerManager, LiveSync, Output, Result, excluded},
 };
-use std::{num::NonZeroUsize, path::Path, time::Duration};
-use tokio::{sync::watch, time::timeout};
+use std::{
+    cell::RefCell,
+    io::{self, IsTerminal},
+    num::NonZeroUsize,
+    path::Path,
+    time::Duration,
+};
+use tokio::{
+    sync::watch,
+    time::{interval, timeout},
+};
 
 const QUIET: Duration = Duration::from_millis(250);
+const FRAME: Duration = Duration::from_millis(100);
 
 fn relevant(event: &Event, root: &Path) -> bool {
     event.need_rescan()
@@ -24,6 +37,13 @@ async fn changes(events: &mut watch::Receiver<()>) -> Result<()> {
         next?;
     }
     Ok(())
+}
+
+async fn key(screen: &mut Option<Screen>) -> io::Result<Option<Key>> {
+    match screen {
+        Some(screen) => screen.key().await,
+        None => std::future::pending().await,
+    }
 }
 
 pub async fn watch(project: &Path, mut job: Job, mut store: Option<ResultStore>) -> Result<()> {
@@ -46,29 +66,106 @@ pub async fn watch(project: &Path, mut job: Job, mut store: Option<ResultStore>)
         Config::default().with_follow_symlinks(false),
     )?;
     watcher.watch(&project, RecursiveMode::Recursive)?;
+    // Piped output keeps the plain log so scripts can read it.
+    let mut screen = match io::stdout().is_terminal() {
+        true => Some(Screen::new()?),
+        false => None,
+    };
+    let tui = screen.is_some();
+    let log = RefCell::new(Log::default());
+    let mut status = String::from("sincronizando");
+    let note = |status: &mut String, text: String| {
+        if tui {
+            log.borrow_mut().line(&format!("SQA: {text}"));
+        } else {
+            eprintln!("SQA: {text}");
+        }
+        *status = text;
+    };
+    let emit = |output: Output<'_>| match output {
+        Output::Stdout(bytes) | Output::Stderr(bytes) if tui => {
+            log.borrow_mut().push(bytes);
+            Ok(())
+        }
+        output => print(output),
+    };
+    let draw = |screen: &mut Option<Screen>, status: &str, paused: bool| match screen {
+        Some(screen) => {
+            let pause = if paused { " · en pausa" } else { "" };
+            screen.draw(
+                &format!("{} · {status}{pause}", manager.name()),
+                &log.borrow(),
+            )
+        }
+        None => Ok(()),
+    };
+    let mut frames = interval(FRAME);
     let mut stop = tokio::spawn(tokio::signal::ctrl_c());
     let mut generation = 0;
+    let (mut forced, mut paused) = (false, false);
     loop {
         match live.sync_if_changed().await {
-            Ok(true) => {
+            Ok(changed) if changed || forced => {
+                forced = false;
                 generation += 1;
                 job.source = Source::Continuous { generation };
-                eprintln!("SQA: generación {generation}");
+                note(&mut status, format!("generación {generation}"));
+                let run = run_one(&mut executor, job, store.as_mut(), &emit);
+                tokio::pin!(run);
                 let outcome;
-                (job, outcome) = run_one(&mut executor, job, store.as_mut()).await?;
+                (job, outcome) = loop {
+                    draw(&mut screen, &status, paused)?;
+                    tokio::select! {
+                        biased;
+                        signal = &mut stop => return Ok(signal??),
+                        done = &mut run => break done?,
+                        pressed = key(&mut screen) => match pressed? {
+                            Some(Key::Quit) => return Ok(()),
+                            Some(Key::Rerun) => forced = true,
+                            Some(Key::Pause) => paused = !paused,
+                            Some(Key::Clear) => log.borrow_mut().clear(),
+                            None => {}
+                        },
+                        _ = frames.tick(), if tui => {}
+                    }
+                };
                 match outcome {
-                    Ok(code) => eprintln!("SQA: generación {generation}, salida {code}"),
-                    Err(error) => eprintln!("SQA: {error}"),
+                    Ok(code) => note(
+                        &mut status,
+                        format!("generación {generation}, salida {code}"),
+                    ),
+                    Err(error) => note(&mut status, error.to_string()),
                 }
             }
-            Ok(false) => {}
+            Ok(_) => {}
             Err(error) if generation == 0 => return Err(error),
-            Err(error) => eprintln!("SQA: {error}"),
+            Err(error) => note(&mut status, error.to_string()),
         }
-        tokio::select! {
-            biased;
-            signal = &mut stop => return Ok(signal??),
-            changed = changes(&mut events) => changed?,
+        loop {
+            draw(&mut screen, &status, paused)?;
+            tokio::select! {
+                biased;
+                signal = &mut stop => return Ok(signal??),
+                pressed = key(&mut screen) => match pressed? {
+                    Some(Key::Quit) => return Ok(()),
+                    Some(Key::Rerun) => {
+                        forced = true;
+                        break;
+                    }
+                    // Resuming checks for edits made while paused.
+                    Some(Key::Pause) if paused => {
+                        paused = false;
+                        break;
+                    }
+                    Some(Key::Pause) => paused = true,
+                    Some(Key::Clear) => log.borrow_mut().clear(),
+                    None => {}
+                },
+                changed = changes(&mut events), if !paused => {
+                    changed?;
+                    break;
+                }
+            }
         }
     }
 }

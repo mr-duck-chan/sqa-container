@@ -14,7 +14,7 @@ use bollard::{
     },
     query_parameters::{
         BuildImageOptionsBuilder, CreateContainerOptionsBuilder, InspectImageOptions,
-        RemoveContainerOptionsBuilder, StatsOptionsBuilder,
+        RemoveContainerOptionsBuilder, RemoveVolumeOptions, StatsOptionsBuilder,
     },
 };
 use futures_util::{StreamExt, TryStreamExt};
@@ -275,6 +275,29 @@ impl DockerManager {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Deletes the lab container and its volume; the project directory is untouched.
+    pub async fn remove(&self) -> Result<()> {
+        // status() refuses a container with this name that SQA does not own.
+        if self.status().await?.is_some() {
+            let options = RemoveContainerOptionsBuilder::new().force(true).build();
+            self.docker
+                .remove_container(&self.name, Some(options))
+                .await?;
+        }
+        let volume = format!("{}-data", self.name);
+        match self
+            .docker
+            .remove_volume(&volume, None::<RemoveVolumeOptions>)
+            .await
+        {
+            Ok(())
+            | Err(Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 

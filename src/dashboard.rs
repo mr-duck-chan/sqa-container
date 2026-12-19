@@ -107,6 +107,22 @@ pub async fn dashboard() -> Result<()> {
     if !io::stdout().is_terminal() {
         return Err("dashboard requiere una terminal".into());
     }
+    let mut screen = Screen::new()?;
+    let log = RefCell::new(Log::default());
+    let mut status = String::from("cargando");
+    // Deleting a project reloads the list, which every borrow below depends on.
+    while let Some(done) = session(&mut screen, &log, status).await? {
+        status = done;
+    }
+    Ok(())
+}
+
+/// Runs until quit (`None`) or until a project is deleted (`Some(status)`).
+async fn session(
+    screen: &mut Screen,
+    log: &RefCell<Log>,
+    mut status: String,
+) -> Result<Option<String>> {
     let paths = registry::projects()?;
     let projects: Vec<Project> = join_all(paths.into_iter().map(|path| async {
         let manager = DockerManager::connect(&path).await;
@@ -122,7 +138,6 @@ pub async fn dashboard() -> Result<()> {
     };
     let mut samples: Vec<Sample> = projects.iter().map(|_| Sample::default()).collect();
     let mut sampling = Box::pin(sample_all(Duration::ZERO));
-    let log = RefCell::new(Log::default());
     let emit = |output: Output<'_>| {
         let (Output::Stdout(bytes) | Output::Stderr(bytes)) = output;
         log.borrow_mut().push(bytes);
@@ -130,9 +145,9 @@ pub async fn dashboard() -> Result<()> {
     };
     // shortcut: one action at a time across all projects; queue per project if that blocks work.
     let mut action: Option<Pin<Box<dyn Future<Output = Result<String>> + '_>>> = None;
-    let mut status = String::from("cargando");
+    let mut deleting = false;
+    let mut confirm = false;
     let mut table = TableState::default().with_selected(0);
-    let mut screen = Screen::new()?;
     let mut frames = interval(FRAME);
     loop {
         screen.render(|frame| {
@@ -178,19 +193,19 @@ pub async fn dashboard() -> Result<()> {
             let inner = block.inner(output);
             frame.render_widget(block, output);
             frame.render_widget(log.borrow().tail(inner.height), inner);
-            frame.render_widget(
-                Line::from("↑/↓ elegir · s iniciar · x detener · c analizar · q salir").dim(),
-                foot,
-            );
+            let help = match confirm {
+                true => "s confirmar · cualquier otra tecla cancela",
+                false => "↑/↓ elegir · s iniciar · x detener · c analizar · d eliminar · q salir",
+            };
+            frame.render_widget(Line::from(help).dim(), foot);
         })?;
         tokio::select! {
             fresh = &mut sampling => {
                 samples = fresh;
-                if status == "cargando" {
-                    status = match projects.is_empty() {
-                        true => "sin proyectos: ejecuta sqa-container register <directorio>".into(),
-                        false => "listo".into(),
-                    };
+                if projects.is_empty() {
+                    status = "sin proyectos: ejecuta sqa-container register <directorio>".into();
+                } else if status == "cargando" {
+                    status = "listo".into();
                 }
                 sampling = Box::pin(sample_all(REFRESH));
             }
@@ -198,23 +213,61 @@ pub async fn dashboard() -> Result<()> {
                 action = None;
                 status = done.unwrap_or_else(|error| format!("error: {error}"));
                 log.borrow_mut().line(&format!("SQA: {status}"));
+                if std::mem::take(&mut deleting) {
+                    return Ok(Some(status));
+                }
                 sampling = Box::pin(sample_all(Duration::ZERO));
             }
             pressed = screen.press() => {
                 let selected = table.selected().unwrap_or(0);
                 let pressed = pressed?;
-                if matches!(pressed, Some(KeyCode::Char('q') | KeyCode::Esc)) {
-                    return Ok(());
-                }
+                let Some(pressed) = pressed else { continue };
                 let Some((path, manager)) = projects.get(selected) else {
+                    if matches!(pressed, KeyCode::Char('q') | KeyCode::Esc) {
+                        return Ok(None);
+                    }
                     continue;
                 };
-                match pressed {
+                if std::mem::take(&mut confirm) {
+                    if pressed != KeyCode::Char('s') {
+                        status = "eliminación cancelada".into();
+                        continue;
+                    }
+                    // The lab is gone if this fails midway, so the list stays as it was.
+                    deleting = true;
+                    let name = shown(path);
+                    status = format!("eliminando {name}");
+                    log.borrow_mut().line(&format!("SQA: {status}"));
+                    let Ok(manager) = manager else { continue };
+                    action = Some(Box::pin(async move {
+                        manager.remove().await?;
+                        registry::unregister(path)?;
+                        Ok(format!("{name} eliminado"))
+                    }));
+                    continue;
+                }
+                if matches!(pressed, KeyCode::Char('q') | KeyCode::Esc) {
+                    return Ok(None);
+                }
+                match Some(pressed) {
                     Some(KeyCode::Down | KeyCode::Char('j')) => {
                         table.select(Some((selected + 1).min(projects.len() - 1)));
                     }
                     Some(KeyCode::Up | KeyCode::Char('k')) => {
                         table.select(Some(selected.saturating_sub(1)));
+                    }
+                    Some(KeyCode::Char('d')) => {
+                        if action.is_some() {
+                            status = "espera a que termine la acción en curso".into();
+                        } else if manager.is_err() {
+                            status = format!("{} no está disponible", shown(path));
+                        } else {
+                            confirm = true;
+                            status = format!(
+                                "¿Seguro que quieres eliminar {} y su contenedor? (s/n)",
+                                shown(path)
+                            );
+                        }
                     }
                     Some(KeyCode::Char(key @ ('s' | 'x' | 'c'))) => {
                         if action.is_some() {

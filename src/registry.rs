@@ -24,6 +24,21 @@ pub fn projects() -> Result<Vec<PathBuf>> {
     list(&state_dir()?.join(FILE))
 }
 
+/// Forgets a registered project; its directory is untouched.
+pub fn unregister(root: &Path) -> Result<()> {
+    remove(&state_dir()?.join(FILE), root)
+}
+
+fn remove(file: &Path, root: &Path) -> Result<()> {
+    let kept: String = list(file)?
+        .iter()
+        .filter(|known| *known != root)
+        .map(|known| format!("{}\n", known.display()))
+        .collect();
+    fs::write(file, kept)?;
+    Ok(())
+}
+
 fn add(file: &Path, root: &Path) -> Result<()> {
     let line = root
         .to_str()
@@ -61,5 +76,7 @@ fn registers_each_project_once() {
     add(&file, Path::new("/a")).unwrap();
     assert!(add(&file, Path::new("/x\ny")).is_err());
     assert_eq!(list(&file).unwrap(), [Path::new("/a"), Path::new("/b")]);
+    remove(&file, Path::new("/a")).unwrap();
+    assert_eq!(list(&file).unwrap(), [Path::new("/b")]);
     fs::remove_file(file).unwrap();
 }

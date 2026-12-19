@@ -22,6 +22,7 @@ use std::{
     io::{self, IsTerminal},
     path::{Path, PathBuf},
     pin::Pin,
+    rc::Rc,
     time::Duration,
 };
 use tokio::time::{interval, sleep};
@@ -103,25 +104,49 @@ fn shown(path: &Path) -> String {
     }
 }
 
+async fn open(path: PathBuf) -> Rc<Project> {
+    let manager = DockerManager::connect(&path).await;
+    Rc::new((path, manager.map_err(|error| error.to_string())))
+}
+
+/// Owns its list so projects can be added while a refresh is in flight.
+fn sample_all(
+    projects: &[Rc<Project>],
+    delay: Duration,
+) -> impl Future<Output = Vec<Sample>> + use<> {
+    let projects = projects.to_vec();
+    async move {
+        sleep(delay).await;
+        join_all(projects.iter().map(|project| sample(project))).await
+    }
+}
+
+async fn add(projects: &mut Vec<Rc<Project>>, typed: &str) -> Result<String> {
+    let typed = typed.trim();
+    let path = match typed.strip_prefix("~/") {
+        Some(rest) => env::home_dir()
+            .ok_or("no se encontró el directorio personal")?
+            .join(rest),
+        None => PathBuf::from(typed),
+    };
+    let root = registry::register(&path)?;
+    if projects.iter().any(|project| project.0 == root) {
+        return Ok(format!("{} ya estaba registrado", shown(&root)));
+    }
+    let name = shown(&root);
+    projects.push(open(root).await);
+    Ok(format!("{name} añadido"))
+}
+
 pub async fn dashboard() -> Result<()> {
     if !io::stdout().is_terminal() {
         return Err("dashboard requiere una terminal".into());
     }
     let paths = registry::projects()?;
-    let projects: Vec<Project> = join_all(paths.into_iter().map(|path| async {
-        let manager = DockerManager::connect(&path).await;
-        (path, manager.map_err(|error| error.to_string()))
-    }))
-    .await;
-    let sample_all = |delay| {
-        let projects = &projects;
-        async move {
-            sleep(delay).await;
-            join_all(projects.iter().map(sample)).await
-        }
-    };
-    let mut samples: Vec<Sample> = projects.iter().map(|_| Sample::default()).collect();
-    let mut sampling = Box::pin(sample_all(Duration::ZERO));
+    let mut projects: Vec<Rc<Project>> = join_all(paths.into_iter().map(open)).await;
+    let mut samples: Vec<Sample> = Vec::new();
+    let mut sampling = Box::pin(sample_all(&projects, Duration::ZERO));
+    let mut input: Option<String> = None;
     let log = RefCell::new(Log::default());
     let emit = |output: Output<'_>| {
         let (Output::Stdout(bytes) | Output::Stderr(bytes)) = output;
@@ -134,6 +159,7 @@ pub async fn dashboard() -> Result<()> {
     let mut table = TableState::default().with_selected(0);
     let mut screen = Screen::new()?;
     let mut frames = interval(FRAME);
+    let empty = Sample::default();
     loop {
         screen.render(|frame| {
             let [head, list, output, foot] = Layout::vertical([
@@ -149,9 +175,10 @@ pub async fn dashboard() -> Result<()> {
                     .reversed(),
                 head,
             );
-            let rows = projects.iter().zip(&samples).map(|((path, _), s)| {
+            let rows = projects.iter().enumerate().map(|(i, project)| {
+                let s = samples.get(i).unwrap_or(&empty);
                 Row::new([
-                    shown(path),
+                    shown(&project.0),
                     s.state.clone(),
                     s.cpu.clone(),
                     s.ram.clone(),
@@ -178,54 +205,75 @@ pub async fn dashboard() -> Result<()> {
             let inner = block.inner(output);
             frame.render_widget(block, output);
             frame.render_widget(log.borrow().tail(inner.height), inner);
-            frame.render_widget(
-                Line::from("↑/↓ elegir · s iniciar · x detener · c analizar · q salir").dim(),
-                foot,
-            );
+            let help = match &input {
+                Some(text) => Line::from(format!(
+                    "Ruta del proyecto: {text}▏ · Enter añadir · Esc cancelar"
+                )),
+                None => Line::from(
+                    "↑/↓ elegir · a añadir · s iniciar · x detener · c analizar · q salir",
+                )
+                .dim(),
+            };
+            frame.render_widget(help, foot);
         })?;
         tokio::select! {
             fresh = &mut sampling => {
                 samples = fresh;
                 if status == "cargando" {
                     status = match projects.is_empty() {
-                        true => "sin proyectos: ejecuta start en un proyecto".into(),
+                        true => "sin proyectos: pulsa a para añadir uno".into(),
                         false => "listo".into(),
                     };
                 }
-                sampling = Box::pin(sample_all(REFRESH));
+                sampling = Box::pin(sample_all(&projects, REFRESH));
             }
             done = async { action.as_mut().unwrap().await }, if action.is_some() => {
                 action = None;
                 status = done.unwrap_or_else(|error| format!("error: {error}"));
                 log.borrow_mut().line(&format!("SQA: {status}"));
-                sampling = Box::pin(sample_all(Duration::ZERO));
+                sampling = Box::pin(sample_all(&projects, Duration::ZERO));
             }
             pressed = screen.press() => {
-                let selected = table.selected().unwrap_or(0);
-                let pressed = pressed?;
-                if matches!(pressed, Some(KeyCode::Char('q') | KeyCode::Esc)) {
-                    return Ok(());
-                }
-                let Some((path, manager)) = projects.get(selected) else {
+                let Some(code) = pressed? else {
                     continue;
                 };
-                match pressed {
-                    Some(KeyCode::Down | KeyCode::Char('j')) => {
+                if let Some(text) = &mut input {
+                    match code {
+                        KeyCode::Enter => {
+                            let typed = input.take().unwrap_or_default();
+                            status = add(&mut projects, &typed)
+                                .await
+                                .unwrap_or_else(|error| format!("error: {error}"));
+                            table.select(Some(projects.len().saturating_sub(1)));
+                            sampling = Box::pin(sample_all(&projects, Duration::ZERO));
+                        }
+                        KeyCode::Esc => input = None,
+                        KeyCode::Backspace => {
+                            text.pop();
+                        }
+                        KeyCode::Char(c) => text.push(c),
+                        _ => {}
+                    }
+                    continue;
+                }
+                let selected = table.selected().unwrap_or(0);
+                match code {
+                    KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                    KeyCode::Char('a') => input = Some(String::new()),
+                    _ if selected >= projects.len() => {}
+                    KeyCode::Down | KeyCode::Char('j') => {
                         table.select(Some((selected + 1).min(projects.len() - 1)));
                     }
-                    Some(KeyCode::Up | KeyCode::Char('k')) => {
+                    KeyCode::Up | KeyCode::Char('k') => {
                         table.select(Some(selected.saturating_sub(1)));
                     }
-                    Some(KeyCode::Char(key @ ('s' | 'x' | 'c'))) => {
+                    KeyCode::Char(key @ ('s' | 'x' | 'c')) => {
                         if action.is_some() {
                             status = "espera a que termine la acción en curso".into();
                             continue;
                         }
-                        let Ok(manager) = manager else {
-                            status = format!("{} no está disponible", shown(path));
-                            continue;
-                        };
-                        let name = shown(path);
+                        let project = Rc::clone(&projects[selected]);
+                        let name = shown(&project.0);
                         let (verb, done) = match key {
                             's' => ("iniciando", "iniciado"),
                             'x' => ("deteniendo", "detenido"),
@@ -235,6 +283,8 @@ pub async fn dashboard() -> Result<()> {
                         log.borrow_mut().line(&format!("SQA: {status}"));
                         let emit = &emit;
                         action = Some(Box::pin(async move {
+                            let (path, manager) = &*project;
+                            let manager = manager.as_ref().map_err(String::clone)?;
                             let detail = match key {
                                 's' => manager.start().await.map(|()| String::new())?,
                                 'x' => manager.stop().await.map(|()| String::new())?,

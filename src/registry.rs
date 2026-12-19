@@ -8,8 +8,16 @@ use std::{
 
 const FILE: &str = "projects";
 
-pub fn register(project: &Path) -> Result<()> {
-    add(&state_dir()?.join(FILE), &project.canonicalize()?)
+/// Returns the canonical path that was registered.
+pub fn register(project: &Path) -> Result<PathBuf> {
+    let root = project
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", project.display()))?;
+    if !root.is_dir() {
+        return Err("se esperaba un directorio de proyecto".into());
+    }
+    add(&state_dir()?.join(FILE), &root)?;
+    Ok(root)
 }
 
 pub fn projects() -> Result<Vec<PathBuf>> {

@@ -93,6 +93,9 @@ caché de archivos y los hallazgos del último análisis. Se actualiza cada 2 s.
 cargo run -- dashboard
 ```
 
+Pulsa `a`, escribe la ruta del proyecto (admite `~/`) y pulsa Enter para
+registrarlo sin salir del panel. Esc cancela.
+
 Elige un proyecto con `↑`/`↓` o `j`/`k`. `s` inicia, `x` detiene y `c`
 sincroniza y analiza con Oxlint, con la salida en el panel inferior. Se
 ejecuta una acción a la vez. `q` sale. Si mueves o borras un proyecto, edita

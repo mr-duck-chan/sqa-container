@@ -23,7 +23,7 @@ use std::{
     io::{self, IsTerminal},
     path::{Path, PathBuf},
     pin::Pin,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::time::{interval, sleep};
 
@@ -320,7 +320,9 @@ async fn session(
                                 'x' => manager.stop().await.map(|()| String::new())?,
                                 _ => {
                                     let level = profile::level(path)?;
+                                    let started = Instant::now();
                                     let code = check(path, key == 't', emit).await?;
+                                    let took = started.elapsed();
                                     if let Some(severity) = level.severity() {
                                         let found = ResultStore::open(path)?
                                             .findings(None, severity, false)?;
@@ -329,7 +331,7 @@ async fn session(
                                             emit(Output::Stdout(line.as_bytes()))?;
                                         }
                                     }
-                                    format!(", salida {code}")
+                                    format!(", salida {code} en {took:.1?}")
                                 }
                             };
                             Ok(format!("{name} {done}{detail}"))

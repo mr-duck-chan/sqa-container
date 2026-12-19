@@ -14,7 +14,7 @@ use bollard::{
     },
     query_parameters::{
         BuildImageOptionsBuilder, CreateContainerOptionsBuilder, InspectImageOptions,
-        StatsOptionsBuilder,
+        RemoveContainerOptionsBuilder, StatsOptionsBuilder,
     },
 };
 use futures_util::{StreamExt, TryStreamExt};
@@ -180,15 +180,12 @@ impl DockerManager {
         node: &NodeImage,
         image: &str,
     ) -> Result<String> {
-        let config = container.config.ok_or("contenedor sin configuración")?;
-        if config.image.as_deref() != Some(image)
-            || container.host_config.and_then(|h| h.runtime).as_deref() != Some(RUNTIME)
-        {
+        if outdated(&container, image) {
             return Err(
                 format!("{} requiere recreación con {image} y {RUNTIME}", self.name).into(),
             );
         }
-        validate_node(node, config.env)?;
+        validate_node(node, container.config.and_then(|c| c.env))?;
         container.id.ok_or_else(|| "contenedor sin ID".into())
     }
 
@@ -242,7 +239,18 @@ impl DockerManager {
             return Err("Docker no tiene registrado youki. Consulta el README de SQA".into());
         }
 
-        let id = if let Some(container) = self.status().await? {
+        let existing = match self.status().await? {
+            // The project lives in the named volume, so only the disposable container goes.
+            Some(container) if outdated(&container, &image) => {
+                let options = RemoveContainerOptionsBuilder::new().force(true).build();
+                self.docker
+                    .remove_container(&self.name, Some(options))
+                    .await?;
+                None
+            }
+            other => other,
+        };
+        let id = if let Some(container) = existing {
             self.checked_id(container, &node, &image)?
         } else {
             let info = self.ensure_image(&image, &node.tag).await?;
@@ -280,6 +288,16 @@ fn image_name(node: &NodeImage) -> String {
     let hash = digest.finalize();
     let revision = u64::from_be_bytes(hash[..8].try_into().unwrap());
     format!("sqa-lab:{}-{revision:016x}", node.tag)
+}
+
+/// Built from other lab files or without youki.
+fn outdated(container: &ContainerInspectResponse, image: &str) -> bool {
+    container.config.as_ref().and_then(|c| c.image.as_deref()) != Some(image)
+        || container
+            .host_config
+            .as_ref()
+            .and_then(|h| h.runtime.as_deref())
+            != Some(RUNTIME)
 }
 
 fn validate_node(node: &NodeImage, env: Option<Vec<String>>) -> Result<()> {

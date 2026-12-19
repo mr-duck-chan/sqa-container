@@ -4,8 +4,8 @@ mod watch;
 use clap::Parser;
 use cli::Cli;
 use sqa_container::{
-    Executor, Job, ResultStore,
-    docker::{DockerManager, Output, Result},
+    Executor, Job, ResultStore, Source,
+    docker::{DockerManager, LiveSync, Output, Result},
 };
 use std::{
     io::{self, Write},
@@ -23,34 +23,87 @@ fn results(project: &Path, id: Option<i64>) -> Result<()> {
     Ok(())
 }
 
-async fn run_one(executor: &mut Executor<'_>, job: Job) -> Result<(Job, Result<u8>)> {
+async fn run_one(
+    executor: &mut Executor<'_>,
+    job: Job,
+    store: Option<&mut ResultStore>,
+) -> Result<(Job, Result<u8>)> {
+    let scan = match store {
+        Some(db) => Some((db.begin_oxlint()?, db)),
+        None => None,
+    };
+    // The history preview is truncated, so parse the original stream instead.
+    let report = std::cell::RefCell::new(Vec::new());
     executor.enqueue(job)?;
     let mut results = executor
         .run(|_, output| match output {
+            Output::Stdout(bytes) if scan.is_some() => report.borrow_mut().write_all(bytes),
             Output::Stdout(bytes) => io::stdout().write_all(bytes),
             Output::Stderr(bytes) => io::stderr().write_all(bytes),
         })
         .await;
-    results.pop().ok_or_else(|| "trabajo sin resultado".into())
+    let (job, outcome) = results.pop().ok_or("trabajo sin resultado")?;
+    let outcome = outcome.and_then(|code| {
+        if let Some((generation, db)) = scan {
+            let summary = db.publish_oxlint(generation, code, &report.into_inner())?;
+            println!("{summary}");
+        }
+        Ok(code)
+    });
+    Ok((job, outcome))
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<ExitCode> {
     let manager = match Cli::parse() {
+        Cli::Findings {
+            project,
+            file,
+            severity,
+            summary,
+        } => {
+            let store = ResultStore::open(&project.path)?;
+            println!(
+                "{}",
+                store.findings(file.as_deref(), severity.as_deref(), summary)?
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Cli::Check { project, watch } => {
+            let path = &project.path;
+            let job = Job {
+                source: Source::OnDemand,
+                program: "oxlint".into(),
+                args: ["--threads", "1", "--format", "json", "."]
+                    .map(String::from)
+                    .into(),
+                background: false,
+            };
+            let mut store = ResultStore::open(path)?;
+            if watch {
+                watch::watch(path, job, Some(store)).await?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            let manager = DockerManager::connect(path).await?;
+            LiveSync::new(&manager).sync_if_changed().await?;
+            let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
+            let (_, code) = run_one(&mut executor, job, Some(&mut store)).await?;
+            return Ok(ExitCode::from(code?));
+        }
         Cli::Results { project, id } => {
             results(&project.path, id)?;
             return Ok(ExitCode::SUCCESS);
         }
         Cli::Watch(exec) => {
             let (path, job) = exec.into_parts();
-            watch::watch(&path, job).await?;
+            watch::watch(&path, job, None).await?;
             return Ok(ExitCode::SUCCESS);
         }
         Cli::Run(exec) => {
             let (path, job) = exec.into_parts();
             let manager = DockerManager::connect(&path).await?;
             let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
-            let (_, code) = run_one(&mut executor, job).await?;
+            let (_, code) = run_one(&mut executor, job, None).await?;
             return Ok(ExitCode::from(code?));
         }
         Cli::Start(project) => {

@@ -24,11 +24,42 @@ Docker y solicita `youki` explícitamente. Si falta, el arranque falla.
 
 ### Analizar con Oxlint y Bun
 
-Para analizar JavaScript y TypeScript al guardar cambios, ejecuta:
+Usa `check` para iniciar o reutilizar el laboratorio, sincronizar el proyecto y
+analizarlo con Oxlint. Añade `--watch` para repetir el análisis al editar.
+Con el directorio omitido se usa el actual.
 
 ```sh
-cargo run -- watch /ruta/al/proyecto -- oxlint --threads 1 --format json .
+cargo run -- check /ruta/al/proyecto
+cargo run -- check /ruta/al/proyecto --watch
 ```
+
+Cada análisis imprime un resumen JSON con la generación, archivos analizados,
+errores y advertencias. Una ejecución individual devuelve el código de
+Oxlint. Las advertencias por sí solas permiten la salida 0. Los errores de
+código y la ausencia de archivos analizables producen la salida 1.
+
+Consulta los hallazgos guardados desde otra terminal, incluso sin Docker:
+
+```sh
+cargo run -- findings /ruta/al/proyecto
+cargo run -- findings /ruta/al/proyecto --severity error
+cargo run -- findings /ruta/al/proyecto --file src/auth.ts --severity warning
+cargo run -- findings /ruta/al/proyecto --summary
+```
+
+Los filtros se combinan y también se aplican al resumen. Cada hallazgo indica
+analizador, ruta relativa, línea, columna, severidad, regla, mensaje y
+generación. La regla o la ubicación pueden ser `null` si Oxlint las omite.
+Antes del primer informe válido, el resumen muestra `generation: null`.
+
+Cada `check` completo reemplaza los hallazgos anteriores en una transacción
+SQLite, incluso cuando el proyecto queda limpio. La generación de análisis
+persiste por proyecto entre sesiones. Un informe incompleto, inválido o
+superado por una ejecución más reciente no reemplaza el último válido.
+El límite de 64 KiB de `results` solo afecta la vista previa del historial.
+Los hallazgos se extraen del informe completo y pueden contener código sensible.
+Los comandos genéricos `run` y `watch` conservan su salida original y no
+actualizan `findings`.
 
 El primer arranque construye una imagen local `sqa-lab` con el
 [Dockerfile del laboratorio](crates/sqa-docker/Dockerfile). Docker recibe

@@ -56,3 +56,17 @@ pid=
 printf 'first\nduring\nedit4\nmissing\n' | cmp - "$tmp/output"
 "$bin" results "$project" | grep -q '"source":"continuous"'
 grep -q 'generación 1, salida 9' "$tmp/log"
+
+echo 'debugger;' > "$project/file.ts"
+: > "$tmp/log"
+"$bin" check "$project" --watch >"$tmp/checks" 2>"$tmp/log" &
+pid=$!
+wait_for 'generación 1, salida 0'
+"$bin" findings "$project" --file file.ts | grep -q '"rule":"no-debugger"'
+rm "$project/file.ts"
+wait_for 'generación 2, salida 1'
+test "$("$bin" findings "$project")" = '[]'
+"$bin" findings "$project" --summary | grep -q '"generation":2'
+kill -INT "$pid"
+wait "$pid"
+pid=

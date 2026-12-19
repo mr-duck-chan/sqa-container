@@ -6,6 +6,13 @@ RUN echo '{}' > package.json && bun add --ignore-scripts --exact oxlint@1.98.0
 FROM node:${NODE_TAG}
 COPY --from=tools /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=tools /opt/sqa /opt/sqa
-RUN printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/bun --bun /opt/sqa/node_modules/oxlint/bin/oxlint "$@"' > /usr/local/bin/oxlint \
+# Bun can exit before flushing large diagnostics to a pipe.
+RUN printf '%s\n' '#!/bin/sh' \
+    'out=$(mktemp) || exit 2' \
+    'trap '\''rm -f "$out"'\'' EXIT' \
+    '/usr/local/bin/bun --bun /opt/sqa/node_modules/oxlint/bin/oxlint "$@" > "$out"' \
+    'status=$?' \
+    'cat "$out" || exit 2' \
+    'exit "$status"' > /usr/local/bin/oxlint \
     && chmod 755 /usr/local/bin/oxlint \
     && oxlint --version

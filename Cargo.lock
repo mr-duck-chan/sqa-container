@@ -1170,6 +1170,7 @@ dependencies = [
  "futures-util",
  "notify",
  "rusqlite",
+ "serde",
  "serde_json",
  "sqa-core",
  "sqa-docker",

@@ -20,6 +20,7 @@ clap = { version = "4", features = ["derive"] }
 futures-util = "0.3.34"
 notify = "8"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sqa-core = { path = "crates/sqa-core" }
 sqa-docker = { path = "crates/sqa-docker" }

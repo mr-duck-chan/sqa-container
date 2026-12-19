@@ -18,6 +18,27 @@ pub enum Cli {
     Run(Execution),
     /// Sincroniza y ejecuta el programa al detectar cambios.
     Watch(Execution),
+    /// Sincroniza y analiza el proyecto con Oxlint.
+    Check {
+        #[command(flatten)]
+        project: Project,
+        /// Repite el análisis al cambiar el código.
+        #[arg(long)]
+        watch: bool,
+    },
+    /// Consulta los hallazgos del último análisis válido sin conectar a Docker.
+    Findings {
+        #[command(flatten)]
+        project: Project,
+        /// Ruta relativa a la raíz del proyecto.
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long, value_parser = ["error", "warning"])]
+        severity: Option<String>,
+        /// Devuelve solo los totales.
+        #[arg(long)]
+        summary: bool,
+    },
     /// Consulta el historial local de ejecuciones.
     Results {
         #[command(flatten)]

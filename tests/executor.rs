@@ -178,6 +178,7 @@ async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<
     assert_eq!(codes.pop(), Some(7));
     codes.sort();
     assert_eq!(codes, [0, 5]);
+    check_findings(&root)?;
     fs::write(root.join(".nvmrc"), "18")?;
     assert!(
         manager
@@ -194,5 +195,42 @@ async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<
     let failed = history(&root, &[]);
     assert!(failed[0]["exit_code"].is_null());
     assert!(failed[0]["error"].as_str().unwrap().contains("detenido"));
+    Ok(())
+}
+
+fn check_findings(root: &Path) -> Result<()> {
+    let check = || cli(root).arg("check").arg(root).output().unwrap();
+    let findings = |args: &[&str]| -> serde_json::Value {
+        let output = cli(root)
+            .env("DOCKER_HOST", "unix:///nonexistent/docker.sock")
+            .arg("findings")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    fs::write(root.join("example.ts"), "debugger;\n".repeat(300))?;
+    fs::write(root.join("broken.ts"), "const =")?;
+    let output = check();
+    assert!(!output.stdout.is_empty(), "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["total"], 301);
+    assert_eq!(history(root, &[])[0]["truncated"], true);
+    assert_eq!(findings(&["--severity", "error"])[0]["file"], "broken.ts");
+    let warnings = findings(&["--file", "example.ts", "--severity", "warning"]);
+    assert_eq!(warnings.as_array().unwrap().len(), 300);
+    assert_eq!(warnings[299]["line"], 300);
+    fs::write(root.join(".oxlintrc.json"), "invalid")?;
+    assert!(!check().status.success());
+    assert_eq!(findings(&["--summary"])["total"], 301);
+    fs::remove_file(root.join(".oxlintrc.json"))?;
+    fs::remove_file(root.join("broken.ts"))?;
+    fs::write(root.join("example.ts"), "export const value = 1;")?;
+    let clean = check();
+    assert!(clean.status.success(), "{clean:?}");
+    assert_eq!(findings(&[]), serde_json::json!([]));
     Ok(())
 }

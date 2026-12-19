@@ -1,7 +1,7 @@
 use crate::run_one;
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use sqa_container::{
-    Executor, Job, Source,
+    Executor, Job, ResultStore, Source,
     docker::{DockerManager, LiveSync, Result, excluded},
 };
 use std::{num::NonZeroUsize, path::Path, time::Duration};
@@ -26,7 +26,7 @@ async fn changes(events: &mut watch::Receiver<()>) -> Result<()> {
     Ok(())
 }
 
-pub async fn watch(project: &Path, mut job: Job) -> Result<()> {
+pub async fn watch(project: &Path, mut job: Job, mut store: Option<ResultStore>) -> Result<()> {
     let project = project.canonicalize()?;
     let manager = DockerManager::connect(&project).await?;
     let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
@@ -55,7 +55,7 @@ pub async fn watch(project: &Path, mut job: Job) -> Result<()> {
                 job.source = Source::Continuous { generation };
                 eprintln!("SQA: generación {generation}");
                 let outcome;
-                (job, outcome) = run_one(&mut executor, job).await?;
+                (job, outcome) = run_one(&mut executor, job, store.as_mut()).await?;
                 match outcome {
                     Ok(code) => eprintln!("SQA: generación {generation}, salida {code}"),
                     Err(error) => eprintln!("SQA: {error}"),

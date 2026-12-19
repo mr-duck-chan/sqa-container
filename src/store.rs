@@ -31,7 +31,7 @@ impl Capture {
     }
 }
 
-pub struct ResultStore(Connection);
+pub struct ResultStore(pub(crate) Connection);
 
 impl ResultStore {
     pub fn open(project: &Path) -> Result<Self> {
@@ -55,7 +55,7 @@ impl ResultStore {
         Self::connect(&dir.join(format!("{name}.sqlite3")))
     }
 
-    fn connect(path: &Path) -> Result<Self> {
+    pub(crate) fn connect(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS results (
@@ -64,6 +64,13 @@ impl ResultStore {
             summary TEXT NOT NULL,
             stdout BLOB NOT NULL,
             stderr BLOB NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS analyses (
+            analyzer TEXT PRIMARY KEY, issued INTEGER NOT NULL, published INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS findings (
+            analyzer TEXT NOT NULL, file TEXT NOT NULL, line INTEGER, column INTEGER,
+            severity TEXT NOT NULL, rule TEXT, message TEXT NOT NULL
         )",
         )?;
         Ok(Self(db))

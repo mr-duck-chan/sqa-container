@@ -18,7 +18,7 @@ pub enum Cli {
     Run(Execution),
     /// Sincroniza y ejecuta el programa al detectar cambios.
     Watch(Execution),
-    /// Sincroniza y analiza el proyecto con Oxlint.
+    /// Sincroniza y analiza el proyecto con Oxlint y jscpd.
     Check {
         #[command(flatten)]
         project: Project,

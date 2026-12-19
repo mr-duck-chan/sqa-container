@@ -21,3 +21,11 @@ RUN printf '%s\n' '#!/bin/sh' \
     'exit "$status"' > /usr/local/bin/oxlint \
     && chmod 755 /usr/local/bin/oxlint \
     && oxlint --version && tsrs --version
+# jscpd only writes JSON to a directory; print it so `check` can parse stdout.
+RUN printf '%s\n' '#!/bin/sh' \
+    'out=$(mktemp -d) || exit 2' \
+    'trap '\''rm -rf "$out"'\'' EXIT' \
+    'jscpd --silent --reporters json --output "$out" --ignore "**/node_modules/**" "$@" > /dev/null || exit' \
+    'cat "$out/jscpd-report.json"' > /usr/local/bin/sqa-jscpd \
+    && chmod 755 /usr/local/bin/sqa-jscpd \
+    && jscpd --version

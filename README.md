@@ -22,10 +22,10 @@ Docker y solicita `youki` explícitamente. Si falta, el arranque falla.
 1 CPU y 2 GiB de RAM. Docker monta un volumen propio en `/workspace`.
 `stop` conserva el contenedor y sus datos.
 
-### Analizar con Oxlint y Bun
+### Analizar con Oxlint, jscpd y Bun
 
 Usa `check` para iniciar o reutilizar el laboratorio, sincronizar el proyecto y
-analizarlo con Oxlint. Añade `--watch` para repetir el análisis al editar.
+analizarlo con Oxlint y después buscar código duplicado con jscpd. Añade `--watch` para repetir el análisis al editar.
 Con el directorio omitido se usa el actual.
 
 ```sh
@@ -41,9 +41,14 @@ de TypeScript en los archivos que analiza. Ambos modos publican sus
 resultados en `findings`. Si el proyecto importa paquetes externos, instala
 sus dependencias en el laboratorio. SQA omite `node_modules` al sincronizar.
 
-Cada análisis imprime un resumen JSON con la generación, archivos analizados,
-errores y advertencias. Una ejecución individual devuelve el código de
-Oxlint. Las advertencias por sí solas permiten la salida 0. Los errores de
+jscpd publica cada clon como dos advertencias, una en cada copia, con la regla
+`exact` (u otro tipo de clon) y la ubicación de la otra copia en el mensaje.
+El laboratorio incluye `sqa-jscpd`, que ejecuta jscpd e imprime su informe
+JSON. Para la salida normal de consola, usa `run -- jscpd .`.
+
+Cada analizador imprime una línea de resumen JSON con su nombre, generación,
+archivos analizados, errores y advertencias. Una ejecución individual devuelve
+el código más alto de los analizadores; jscpd solo devuelve 0 o falla. Las advertencias por sí solas permiten la salida 0. Los errores de
 código y la ausencia de archivos analizables producen la salida 1.
 
 Consulta los hallazgos guardados desde otra terminal, incluso sin Docker:
@@ -58,7 +63,9 @@ cargo run -- findings /ruta/al/proyecto --summary
 Los filtros se combinan y también se aplican al resumen. Cada hallazgo indica
 analizador, ruta relativa, línea, columna, severidad, regla, mensaje y
 generación. La regla o la ubicación pueden ser `null` si Oxlint las omite.
-Antes del primer informe válido, el resumen muestra `generation: null`.
+El resumen suma todos los analizadores. Cada uno numera sus generaciones por
+separado; el resumen muestra la más alta, o `generation: null` antes del
+primer informe válido.
 
 Cada `check` completo reemplaza los hallazgos anteriores en una transacción
 SQLite, incluso cuando el proyecto queda limpio. La generación de análisis
@@ -73,7 +80,7 @@ actualizan `findings`.
 
 | Archivo | Función |
 | --- | --- |
-| [tools/package.json](tools/package.json) | Fija las versiones de Oxlint y tsrs. |
+| [tools/package.json](tools/package.json) | Fija las versiones de Oxlint, jscpd y tsrs. |
 | [tools/bun.lock](tools/bun.lock) | Fija las dependencias que instala Bun con `--frozen-lockfile`. |
 | [tools/oxlint/.oxlintrc.json](tools/oxlint/.oxlintrc.json) | Activa `correctness` como advertencia con los plugins Unicorn, TypeScript y OXC. |
 
@@ -82,8 +89,10 @@ las herramientas en `/opt/sqa`. Copia las reglas de SQA a `/.oxlintrc.json`,
 fuera del volumen del proyecto. Si el proyecto incluye su propio
 `.oxlintrc.json`, Oxlint usa esa configuración más cercana.
 
-Para actualizar Oxlint o tsrs, fija la nueva versión en `tools/package.json` y
-ejecuta `bun install --lockfile-only --ignore-scripts` desde `tools/`.
+Para actualizar Oxlint, jscpd o tsrs, fija la nueva versión en `tools/package.json` y
+ejecuta `bun install --lockfile-only --ignore-scripts` desde `tools/` con la
+misma versión de Bun que fija el Dockerfile; otras versiones pierden el campo
+`libc` del lockfile.
 Vuelve a compilar SQA tras cambiar cualquiera de estos archivos. El binario
 incluye solo el Dockerfile y los tres archivos de la tabla como contexto de
 construcción. SQA reutiliza la imagen por etiqueta de Node y huella de esos
@@ -110,11 +119,11 @@ cargo run -- register
 ```
 
 Elige un proyecto con `↑`/`↓` o `j`/`k`. `s` inicia, `x` detiene y `c`
-sincroniza y analiza con Oxlint, con la salida en el panel inferior. Se
+sincroniza y analiza con Oxlint y jscpd, con la salida en el panel inferior. Se
 ejecuta una acción a la vez. `t` hace lo mismo que `c` con `--type-check`,
 para ver también los diagnósticos de TypeScript de tsrs. `q` sale.
 
-Tras el resumen de `c` (`archivos · errores · avisos`, en colores), el panel
+Tras el resumen de `c` (`analizador · archivos · errores · avisos`, en colores, una línea por analizador), el panel
 lista cada hallazgo como `severidad archivo:línea:columna mensaje regla`,
 coloreado por severidad, según el nivel del proyecto:
 `summary` (solo el resumen), `errors` (por defecto) o `all`. `l` cambia el

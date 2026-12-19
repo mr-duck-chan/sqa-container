@@ -101,7 +101,11 @@ fn detail(f: &Value) -> Line<'static> {
     let text = |k: &str| f[k].as_str().unwrap_or("-").to_owned();
     let num = |k: &str| f[k].as_u64().map_or("?".into(), |n| n.to_string());
     let severity = text("severity");
-    let color = if severity == "error" { Color::Red } else { Color::Yellow };
+    let color = if severity == "error" {
+        Color::Red
+    } else {
+        Color::Yellow
+    };
     Line::from(vec![
         format!("{severity:<8}").fg(color).bold(),
         format!("{}:{}:{} ", text("file"), num("line"), num("column")).cyan(),
@@ -110,7 +114,7 @@ fn detail(f: &Value) -> Line<'static> {
     ])
 }
 
-/// Oxlint's JSON summary as `N archivos · E errores · W avisos`.
+/// An analyzer's JSON summary as `analyzer · N archivos · E errores · W avisos`.
 fn summary(s: &Value) -> Line<'static> {
     let count = |k: &str| s[k].as_u64().unwrap_or(0);
     let paint = |n: u64, text: String, color: Color| match n {
@@ -119,6 +123,8 @@ fn summary(s: &Value) -> Line<'static> {
     };
     let (errors, warnings) = (count("errors"), count("warnings"));
     Line::from(vec![
+        s["analyzer"].as_str().unwrap_or("?").to_owned().bold(),
+        " · ".dim(),
         format!("{} archivos", count("files")).into(),
         " · ".dim(),
         paint(errors, format!("{errors} errores"), Color::Red),
@@ -173,7 +179,7 @@ async fn session(
     let emit = |output: Output<'_>| {
         let mut log = log.borrow_mut();
         match output {
-            // `check` captures Oxlint's report, so stdout only carries its JSON summary.
+            // `check` captures each analyzer's report, so stdout only carries their JSON summaries.
             Output::Stdout(bytes) => match serde_json::from_slice::<Value>(bytes) {
                 Ok(s) => log.styled(summary(&s)),
                 Err(_) => log.push(bytes),

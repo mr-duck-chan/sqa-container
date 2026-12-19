@@ -1,5 +1,5 @@
 use crate::{
-    print, run_one,
+    print, run_all,
     tui::{Key, Log, Screen},
 };
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
@@ -46,7 +46,11 @@ async fn key(screen: &mut Option<Screen>) -> io::Result<Option<Key>> {
     }
 }
 
-pub async fn watch(project: &Path, mut job: Job, mut store: Option<ResultStore>) -> Result<()> {
+pub async fn watch(
+    project: &Path,
+    mut jobs: Vec<Job>,
+    mut store: Option<ResultStore>,
+) -> Result<()> {
     let project = project.canonicalize()?;
     let manager = DockerManager::connect(&project).await?;
     let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
@@ -108,12 +112,14 @@ pub async fn watch(project: &Path, mut job: Job, mut store: Option<ResultStore>)
             Ok(changed) if changed || forced => {
                 forced = false;
                 generation += 1;
-                job.source = Source::Continuous { generation };
+                for job in &mut jobs {
+                    job.source = Source::Continuous { generation };
+                }
                 note(&mut status, format!("generación {generation}"));
-                let run = run_one(&mut executor, job, store.as_mut(), &emit);
+                let run = run_all(&mut executor, jobs, store.as_mut(), &emit);
                 tokio::pin!(run);
                 let outcome;
-                (job, outcome) = loop {
+                (jobs, outcome) = loop {
                     draw(&mut screen, &status, paused)?;
                     tokio::select! {
                         biased;

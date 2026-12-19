@@ -102,6 +102,10 @@ async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<
     assert!(lint.status.success(), "{lint:?}");
     let report: serde_json::Value = serde_json::from_slice(&lint.stdout)?;
     assert_eq!(report["diagnostics"][0]["code"], "eslint(no-debugger)");
+    let clones = run(&root, &["sqa-jscpd", "."]);
+    assert!(clones.status.success(), "{clones:?}");
+    let report: serde_json::Value = serde_json::from_slice(&clones.stdout)?;
+    assert!(report["duplicates"].is_array(), "{report}");
     let output = run(
         &root,
         &[
@@ -220,22 +224,34 @@ fn check_findings(root: &Path) -> Result<()> {
     let output = check();
     assert!(!output.stdout.is_empty(), "{output:?}");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(report["total"], 301);
-    assert_eq!(history(root, &[])[0]["truncated"], true);
+    // One JSON summary per analyzer; the repeated lines are also one jscpd clone.
+    let reports: Vec<serde_json::Value> = output
+        .stdout
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(serde_json::from_slice)
+        .collect::<std::result::Result<_, _>>()?;
+    assert_eq!(reports[0]["total"], 301);
+    assert_eq!(
+        (&reports[1]["analyzer"], &reports[1]["total"]),
+        (&"jscpd".into(), &2.into())
+    );
+    let runs = history(root, &[]);
+    assert_eq!(runs[0]["program"], "sqa-jscpd");
+    assert_eq!(runs[1]["truncated"], true);
     assert_eq!(findings(&["--severity", "error"])[0]["file"], "broken.ts");
     let warnings = findings(&["--file", "example.ts", "--severity", "warning"]);
-    assert_eq!(warnings.as_array().unwrap().len(), 300);
-    assert_eq!(warnings[299]["line"], 300);
+    assert_eq!(warnings.as_array().unwrap().len(), 302);
+    assert_eq!(warnings[301]["line"], 300);
     fs::write(root.join(".oxlintrc.json"), "invalid")?;
     assert!(!check().status.success());
-    assert_eq!(findings(&["--summary"])["total"], 301);
+    assert_eq!(findings(&["--summary"])["total"], 303);
     fs::write(
         root.join(".oxlintrc.json"),
         r#"{"rules":{"no-debugger":"off"}}"#,
     )?;
     assert_eq!(check().status.code(), Some(1));
-    assert_eq!(findings(&["--summary"])["total"], 1);
+    assert_eq!(findings(&["--summary"])["total"], 3);
     fs::remove_file(root.join(".oxlintrc.json"))?;
     fs::remove_file(root.join("broken.ts"))?;
     fs::write(

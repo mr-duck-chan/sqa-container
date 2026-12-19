@@ -40,7 +40,7 @@ async fn run_one(
     emit: &dyn Fn(Output<'_>) -> io::Result<()>,
 ) -> Result<(Job, Result<u8>)> {
     let scan = match store {
-        Some(db) => Some((db.begin_oxlint()?, db)),
+        Some(db) => Some((db.begin(&job.program)?, db)),
         None => None,
     };
     // The history preview is truncated, so parse the original stream instead.
@@ -55,7 +55,7 @@ async fn run_one(
     let (job, outcome) = results.pop().ok_or("trabajo sin resultado")?;
     let outcome = outcome.and_then(|code| {
         if let Some((generation, db)) = scan {
-            let summary = db.publish_oxlint(generation, code, &report.into_inner())?;
+            let summary = db.publish(&job.program, generation, code, &report.into_inner())?;
             emit(Output::Stdout(format!("{summary}\n").as_bytes()))?;
         }
         Ok(code)
@@ -63,21 +63,45 @@ async fn run_one(
     Ok((job, outcome))
 }
 
-fn oxlint(type_check: bool) -> Job {
-    let mut args = vec!["--threads", "1", "--format", "json"];
-    if type_check {
-        args.extend(["--type-aware", "--type-check"]);
+/// Run jobs in order; one failing does not skip the rest. Returns the highest exit code.
+async fn run_all(
+    executor: &mut Executor<'_>,
+    jobs: Vec<Job>,
+    mut store: Option<&mut ResultStore>,
+    emit: &dyn Fn(Output<'_>) -> io::Result<()>,
+) -> Result<(Vec<Job>, Result<u8>)> {
+    let (mut done, mut code) = (Vec::new(), Ok(0));
+    for job in jobs {
+        let (job, outcome) = run_one(executor, job, store.as_deref_mut(), emit).await?;
+        done.push(job);
+        code = match (code, outcome) {
+            (Ok(a), Ok(b)) => Ok(a.max(b)),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        };
     }
-    args.push(".");
+    Ok((done, code))
+}
+
+fn job(program: &str, args: Vec<&str>) -> Job {
     Job {
         source: Source::OnDemand,
-        program: "oxlint".into(),
+        program: program.into(),
         args: args.into_iter().map(String::from).collect(),
         background: false,
     }
 }
 
-/// Sync and analyze once, returning Oxlint's exit code.
+/// Oxlint, then jscpd's duplicate scan.
+fn analyzers(type_check: bool) -> Vec<Job> {
+    let mut args = vec!["--threads", "1", "--format", "json"];
+    if type_check {
+        args.extend(["--type-aware", "--type-check"]);
+    }
+    args.push(".");
+    vec![job("oxlint", args), job("sqa-jscpd", vec!["."])]
+}
+
+/// Sync and analyze once, returning the highest analyzer exit code.
 async fn check(
     path: &Path,
     type_check: bool,
@@ -87,7 +111,7 @@ async fn check(
     let manager = DockerManager::connect(path).await?;
     LiveSync::new(&manager).sync_if_changed().await?;
     let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
-    run_one(&mut executor, oxlint(type_check), Some(&mut store), emit)
+    run_all(&mut executor, analyzers(type_check), Some(&mut store), emit)
         .await?
         .1
 }
@@ -115,7 +139,7 @@ async fn main() -> Result<ExitCode> {
         } => {
             if watch {
                 let store = ResultStore::open(&project.path)?;
-                watch::watch(&project.path, oxlint(type_check), Some(store)).await?;
+                watch::watch(&project.path, analyzers(type_check), Some(store)).await?;
                 return Ok(ExitCode::SUCCESS);
             }
             return Ok(ExitCode::from(
@@ -136,7 +160,7 @@ async fn main() -> Result<ExitCode> {
         }
         Cli::Watch(exec) => {
             let (path, job) = exec.into_parts();
-            watch::watch(&path, job, None).await?;
+            watch::watch(&path, vec![job], None).await?;
             return Ok(ExitCode::SUCCESS);
         }
         Cli::Run(exec) => {

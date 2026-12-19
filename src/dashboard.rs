@@ -238,7 +238,7 @@ pub async fn dashboard() -> Result<()> {
                             let detail = match key {
                                 's' => manager.start().await.map(|()| String::new())?,
                                 'x' => manager.stop().await.map(|()| String::new())?,
-                                _ => format!(", salida {}", check(path, emit).await?),
+                                _ => format!(", salida {}", check(path, false, emit).await?),
                             };
                             Ok(format!("{name} {done}{detail}"))
                         }));

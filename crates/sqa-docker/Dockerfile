@@ -7,6 +7,8 @@ RUN bun install --frozen-lockfile --ignore-scripts
 FROM node:${NODE_TAG}
 COPY --from=tools /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=tools /opt/sqa /opt/sqa
+# Expose tsrs while keeping the Oxlint wrapper first.
+ENV PATH="${PATH}:/opt/sqa/node_modules/.bin"
 # Oxlint uses the nearest config. Keep the fallback outside the /workspace volume.
 COPY tools/oxlint/.oxlintrc.json /.oxlintrc.json
 # Bun can exit before flushing large diagnostics to a pipe.
@@ -18,4 +20,4 @@ RUN printf '%s\n' '#!/bin/sh' \
     'cat "$out" || exit 2' \
     'exit "$status"' > /usr/local/bin/oxlint \
     && chmod 755 /usr/local/bin/oxlint \
-    && oxlint --version
+    && oxlint --version && tsrs --version

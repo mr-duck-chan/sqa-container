@@ -70,3 +70,17 @@ test "$("$bin" findings "$project")" = '[]'
 kill -INT "$pid"
 wait "$pid"
 pid=
+
+echo '{"compilerOptions":{"strict":true,"target":"ES2022"}}' > "$project/tsconfig.json"
+echo 'export const count: number = true;' > "$project/file.ts"
+: > "$tmp/log"
+"$bin" check "$project" --watch --type-check >"$tmp/typed" 2>"$tmp/log" &
+pid=$!
+wait_for 'generación 1, salida 1'
+"$bin" findings "$project" --severity error | grep -q 'TS2322'
+echo 'export const count: number = 42;' > "$project/file.ts"
+wait_for 'generación 2, salida 0'
+test "$("$bin" findings "$project")" = '[]'
+kill -INT "$pid"
+wait "$pid"
+pid=

@@ -238,9 +238,30 @@ fn check_findings(root: &Path) -> Result<()> {
     assert_eq!(findings(&["--summary"])["total"], 1);
     fs::remove_file(root.join(".oxlintrc.json"))?;
     fs::remove_file(root.join("broken.ts"))?;
-    fs::write(root.join("example.ts"), "export const value = 1;")?;
+    fs::write(
+        root.join("tsconfig.json"),
+        r#"{"compilerOptions":{"strict":true,"target":"ES2022"}}"#,
+    )?;
+    fs::write(
+        root.join("example.ts"),
+        "export const value: number = true;\nPromise.resolve(42);",
+    )?;
     let clean = check();
     assert!(clean.status.success(), "{clean:?}");
     assert_eq!(findings(&[]), serde_json::json!([]));
+    let typed = cli(root)
+        .arg("check")
+        .arg(root)
+        .arg("--type-check")
+        .output()?;
+    assert_eq!(typed.status.code(), Some(1), "{typed:?}");
+    assert_eq!(
+        findings(&["--severity", "error"])[0]["rule"],
+        "typescript(TS2322)"
+    );
+    assert_eq!(
+        findings(&["--severity", "warning"])[0]["rule"],
+        "typescript(no-floating-promises)"
+    );
     Ok(())
 }

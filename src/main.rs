@@ -63,24 +63,31 @@ async fn run_one(
     Ok((job, outcome))
 }
 
-fn oxlint() -> Job {
+fn oxlint(type_check: bool) -> Job {
+    let mut args = vec!["--threads", "1", "--format", "json"];
+    if type_check {
+        args.extend(["--type-aware", "--type-check"]);
+    }
+    args.push(".");
     Job {
         source: Source::OnDemand,
         program: "oxlint".into(),
-        args: ["--threads", "1", "--format", "json", "."]
-            .map(String::from)
-            .into(),
+        args: args.into_iter().map(String::from).collect(),
         background: false,
     }
 }
 
 /// Sync and analyze once, returning Oxlint's exit code.
-async fn check(path: &Path, emit: &dyn Fn(Output<'_>) -> io::Result<()>) -> Result<u8> {
+async fn check(
+    path: &Path,
+    type_check: bool,
+    emit: &dyn Fn(Output<'_>) -> io::Result<()>,
+) -> Result<u8> {
     let mut store = ResultStore::open(path)?;
     let manager = DockerManager::connect(path).await?;
     LiveSync::new(&manager).sync_if_changed().await?;
     let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
-    run_one(&mut executor, oxlint(), Some(&mut store), emit)
+    run_one(&mut executor, oxlint(type_check), Some(&mut store), emit)
         .await?
         .1
 }
@@ -101,13 +108,19 @@ async fn main() -> Result<ExitCode> {
             );
             return Ok(ExitCode::SUCCESS);
         }
-        Cli::Check { project, watch } => {
+        Cli::Check {
+            project,
+            watch,
+            type_check,
+        } => {
             if watch {
                 let store = ResultStore::open(&project.path)?;
-                watch::watch(&project.path, oxlint(), Some(store)).await?;
+                watch::watch(&project.path, oxlint(type_check), Some(store)).await?;
                 return Ok(ExitCode::SUCCESS);
             }
-            return Ok(ExitCode::from(check(&project.path, &print).await?));
+            return Ok(ExitCode::from(
+                check(&project.path, type_check, &print).await?,
+            ));
         }
         Cli::Register(project) => {
             println!("{}", registry::register(&project.path)?.display());

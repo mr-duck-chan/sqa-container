@@ -25,6 +25,9 @@ pub enum Cli {
         /// Repite el análisis al cambiar el código.
         #[arg(long)]
         watch: bool,
+        /// Activa las reglas con tipos y los diagnósticos de TypeScript con tsrs.
+        #[arg(long)]
+        type_check: bool,
     },
     /// Consulta los hallazgos del último análisis válido sin conectar a Docker.
     Findings {

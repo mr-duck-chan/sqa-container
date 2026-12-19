@@ -31,7 +31,15 @@ Con el directorio omitido se usa el actual.
 ```sh
 cargo run -- check /ruta/al/proyecto
 cargo run -- check /ruta/al/proyecto --watch
+cargo run -- check /ruta/al/proyecto --type-check
+cargo run -- check /ruta/al/proyecto --type-check --watch
 ```
+
+Por defecto, `check` ejecuta el análisis rápido. Con `--type-check`, Oxlint
+usa tsrs para activar las reglas que requieren tipos y emitir diagnósticos
+de TypeScript en los archivos que analiza. Ambos modos publican sus
+resultados en `findings`. Si el proyecto importa paquetes externos, instala
+sus dependencias en el laboratorio. SQA omite `node_modules` al sincronizar.
 
 Cada análisis imprime un resumen JSON con la generación, archivos analizados,
 errores y advertencias. Una ejecución individual devuelve el código de
@@ -65,7 +73,7 @@ actualizan `findings`.
 
 | Archivo | Función |
 | --- | --- |
-| [tools/package.json](tools/package.json) | Fija la versión de Oxlint. |
+| [tools/package.json](tools/package.json) | Fija las versiones de Oxlint y tsrs. |
 | [tools/bun.lock](tools/bun.lock) | Fija las dependencias que instala Bun con `--frozen-lockfile`. |
 | [tools/oxlint/.oxlintrc.json](tools/oxlint/.oxlintrc.json) | Activa `correctness` como advertencia con los plugins Unicorn, TypeScript y OXC. |
 
@@ -74,7 +82,7 @@ las herramientas en `/opt/sqa`. Copia las reglas de SQA a `/.oxlintrc.json`,
 fuera del volumen del proyecto. Si el proyecto incluye su propio
 `.oxlintrc.json`, Oxlint usa esa configuración más cercana.
 
-Para actualizar Oxlint, fija la nueva versión en `tools/package.json` y
+Para actualizar Oxlint o tsrs, fija la nueva versión en `tools/package.json` y
 ejecuta `bun install --lockfile-only --ignore-scripts` desde `tools/`.
 Vuelve a compilar SQA tras cambiar cualquiera de estos archivos. El binario
 incluye solo el Dockerfile y los tres archivos de la tabla como contexto de

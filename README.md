@@ -44,7 +44,9 @@ sus dependencias en el laboratorio. SQA omite `node_modules` al sincronizar.
 jscpd publica cada clon como dos advertencias, una en cada copia, con la regla
 `exact` (u otro tipo de clon) y la ubicación de la otra copia en el mensaje.
 El laboratorio incluye `sqa-jscpd`, que ejecuta jscpd e imprime su informe
-JSON. Para la salida normal de consola, usa `run -- jscpd .`.
+JSON. Omite `node_modules` y los archivos JSON, SQL y YAML, cuya repetición
+suele ser datos o configuración. Para la salida normal de consola, usa
+`run -- jscpd .`.
 
 Cada analizador imprime una línea de resumen JSON con su nombre, generación,
 archivos analizados, errores y advertencias. Una ejecución individual devuelve

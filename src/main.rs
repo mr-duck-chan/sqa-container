@@ -109,6 +109,10 @@ async fn main() -> Result<ExitCode> {
             }
             return Ok(ExitCode::from(check(&project.path, &print).await?));
         }
+        Cli::Register(project) => {
+            println!("{}", registry::register(&project.path)?.display());
+            return Ok(ExitCode::SUCCESS);
+        }
         Cli::Dashboard => {
             dashboard::dashboard().await?;
             return Ok(ExitCode::SUCCESS);

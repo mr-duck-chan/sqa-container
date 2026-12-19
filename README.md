@@ -93,8 +93,13 @@ caché de archivos y los hallazgos del último análisis. Se actualiza cada 2 s.
 cargo run -- dashboard
 ```
 
-Pulsa `a`, escribe la ruta del proyecto (admite `~/`) y pulsa Enter para
-registrarlo sin salir del panel. Esc cancela.
+Para añadir un proyecto sin iniciar su laboratorio, usa `register`. Repetirlo
+no duplica la entrada. Abre de nuevo el panel para ver los proyectos nuevos.
+
+```sh
+cargo run -- register /ruta/al/proyecto
+cargo run -- register
+```
 
 Elige un proyecto con `↑`/`↓` o `j`/`k`. `s` inicia, `x` detiene y `c`
 sincroniza y analiza con Oxlint, con la salida en el panel inferior. Se

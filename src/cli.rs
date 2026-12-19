@@ -39,7 +39,9 @@ pub enum Cli {
         #[arg(long)]
         summary: bool,
     },
-    /// Muestra y controla todos los proyectos iniciados con start.
+    /// Añade el proyecto al panel sin iniciar su laboratorio.
+    Register(Project),
+    /// Muestra y controla los proyectos registrados.
     Dashboard,
     /// Consulta el historial local de ejecuciones.
     Results {

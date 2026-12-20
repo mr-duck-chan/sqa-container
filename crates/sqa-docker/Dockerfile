@@ -1,5 +1,5 @@
 ARG NODE_TAG=lts-bookworm-slim
-FROM oven/bun:1.4.5-slim AS tools
+FROM oven/bun:1.5.0-slim AS tools
 WORKDIR /opt/sqa
 COPY tools/package.json tools/bun.lock ./
 RUN bun install --frozen-lockfile --ignore-scripts

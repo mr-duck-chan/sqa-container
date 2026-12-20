@@ -97,7 +97,7 @@ async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<
         run(&root, &["cat", "/.oxlintrc.json"]).stdout,
         include_bytes!("../tools/oxlint/.oxlintrc.json")
     );
-    assert_eq!(run(&root, &["bun", "--version"]).stdout, b"1.4.5\n");
+    assert_eq!(run(&root, &["bun", "--version"]).stdout, b"1.5.0\n");
     let lint = run(&root, &["oxlint", "--format", "json", "example.ts"]);
     assert!(lint.status.success(), "{lint:?}");
     let report: serde_json::Value = serde_json::from_slice(&lint.stdout)?;

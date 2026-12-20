@@ -26,8 +26,10 @@ Tras arrancar, `start` (y `s` en el panel) sincroniza el proyecto y, si tiene
 `package.json`, instala sus dependencias con
 `bun install --no-save --ignore-scripts`. Bun lee los lockfiles de npm, Yarn,
 pnpm y Bun. No escribe un lockfile nuevo ni ejecuta los scripts de instalación
-de los paquetes. `node_modules` queda en el volumen del laboratorio. Si cambias
-las dependencias, repite `start`.
+de los paquetes. `node_modules` queda en el volumen del laboratorio. `check` y
+`check --watch` también instalan si falta `node_modules`, por ejemplo en un
+laboratorio creado antes de esta función. Si cambias las dependencias, repite
+`start`.
 
 ### Analizar con Oxlint, jscpd, Knip, Secretlint y Bun
 

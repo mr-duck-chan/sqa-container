@@ -350,7 +350,7 @@ async fn session(
                         let emit = &emit;
                         action = Some(Box::pin(async move {
                             let detail = match key {
-                                's' => start(path, manager, emit).await.map(|()| String::new())?,
+                                's' => start(manager, emit).await.map(|()| String::new())?,
                                 'x' => manager.stop().await.map(|()| String::new())?,
                                 _ => {
                                     let level = profile::level(path)?;

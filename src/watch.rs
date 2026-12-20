@@ -1,5 +1,5 @@
 use crate::{
-    print, run_all,
+    install, print, run_all,
     tui::{Key, Log, Screen},
 };
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
@@ -116,6 +116,11 @@ pub async fn watch(
                     job.source = Source::Continuous { generation };
                 }
                 note(&mut status, format!("generación {generation}"));
+                if generation == 1
+                    && let Err(error) = install(&manager, false, &emit).await
+                {
+                    note(&mut status, error.to_string());
+                }
                 let run = run_all(&mut executor, jobs, store.as_mut(), &emit);
                 tokio::pin!(run);
                 let outcome;

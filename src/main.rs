@@ -122,20 +122,26 @@ fn analyzers(type_check: bool) -> Vec<Job> {
 }
 
 /// Start the lab, sync the project and install its dependencies, which persist in the volume.
-async fn start(
-    path: &Path,
-    manager: &DockerManager,
-    emit: &dyn Fn(Output<'_>) -> io::Result<()>,
-) -> Result<()> {
+async fn start(manager: &DockerManager, emit: &dyn Fn(Output<'_>) -> io::Result<()>) -> Result<()> {
     manager.start().await?;
     manager.sync().await?;
-    if !path.join("package.json").is_file() {
-        return Ok(());
-    }
+    install(manager, true, emit).await
+}
+
+/// Install the synced project's dependencies; with `always` false, only when node_modules is missing.
+pub(crate) async fn install(
+    manager: &DockerManager,
+    always: bool,
+    emit: &dyn Fn(Output<'_>) -> io::Result<()>,
+) -> Result<()> {
     // Bun reads npm, Yarn and pnpm lockfiles. --no-save keeps it from writing a lockfile
     // the host does not have; --ignore-scripts keeps package install scripts from running.
-    let args = ["install", "--no-save", "--ignore-scripts"].map(String::from);
-    match manager.exec("bun", &args, emit).await? {
+    let script = r#"[ -f package.json ] || exit 0
+[ "$1" = always ] || [ ! -d node_modules ] || exit 0
+exec bun install --no-save --ignore-scripts"#;
+    let mode = if always { "always" } else { "missing" };
+    let args = ["-c", script, "sqa", mode].map(String::from);
+    match manager.exec("sh", &args, emit).await? {
         0 => Ok(()),
         code => Err(format!("falló la instalación de dependencias (salida {code})").into()),
     }
@@ -150,6 +156,8 @@ async fn check(
     let mut store = ResultStore::open(path)?;
     let manager = DockerManager::connect(path).await?;
     LiveSync::new(&manager).sync_if_changed().await?;
+    // Labs started before `start` installed dependencies, or whose volume was reset.
+    install(&manager, false, emit).await?;
     let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
     run_all(&mut executor, analyzers(type_check), Some(&mut store), emit)
         .await?
@@ -212,7 +220,7 @@ async fn main() -> Result<ExitCode> {
         }
         Cli::Start(project) => {
             let manager = DockerManager::connect(&project.path).await?;
-            start(&project.path, &manager, &print).await?;
+            start(&manager, &print).await?;
             registry::register(&project.path)?;
             manager
         }

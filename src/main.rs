@@ -101,6 +101,26 @@ fn analyzers(type_check: bool) -> Vec<Job> {
     vec![job("oxlint", args), job("sqa-jscpd", vec!["."])]
 }
 
+/// Start the lab, sync the project and install its dependencies, which persist in the volume.
+async fn start(
+    path: &Path,
+    manager: &DockerManager,
+    emit: &dyn Fn(Output<'_>) -> io::Result<()>,
+) -> Result<()> {
+    manager.start().await?;
+    manager.sync().await?;
+    if !path.join("package.json").is_file() {
+        return Ok(());
+    }
+    // Bun reads npm, Yarn and pnpm lockfiles. --no-save keeps it from writing a lockfile
+    // the host does not have; --ignore-scripts keeps package install scripts from running.
+    let args = ["install", "--no-save", "--ignore-scripts"].map(String::from);
+    match manager.exec("bun", &args, emit).await? {
+        0 => Ok(()),
+        code => Err(format!("falló la instalación de dependencias (salida {code})").into()),
+    }
+}
+
 /// Sync and analyze once, returning the highest analyzer exit code.
 async fn check(
     path: &Path,
@@ -172,7 +192,7 @@ async fn main() -> Result<ExitCode> {
         }
         Cli::Start(project) => {
             let manager = DockerManager::connect(&project.path).await?;
-            manager.start().await?;
+            start(&project.path, &manager, &print).await?;
             registry::register(&project.path)?;
             manager
         }

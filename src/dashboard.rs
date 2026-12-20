@@ -1,5 +1,5 @@
 use crate::{
-    check,
+    check, start,
     tui::{Log, Screen},
 };
 use crossterm::event::KeyCode;
@@ -347,7 +347,7 @@ async fn session(
                         let emit = &emit;
                         action = Some(Box::pin(async move {
                             let detail = match key {
-                                's' => manager.start().await.map(|()| String::new())?,
+                                's' => start(path, manager, emit).await.map(|()| String::new())?,
                                 'x' => manager.stop().await.map(|()| String::new())?,
                                 _ => {
                                     let level = profile::level(path)?;

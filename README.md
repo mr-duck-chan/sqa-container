@@ -22,6 +22,13 @@ Docker y solicita `youki` explícitamente. Si falta, el arranque falla.
 1 CPU y 2 GiB de RAM. Docker monta un volumen propio en `/workspace`.
 `stop` conserva el contenedor y sus datos.
 
+Tras arrancar, `start` (y `s` en el panel) sincroniza el proyecto y, si tiene
+`package.json`, instala sus dependencias con
+`bun install --no-save --ignore-scripts`. Bun lee los lockfiles de npm, Yarn,
+pnpm y Bun. No escribe un lockfile nuevo ni ejecuta los scripts de instalación
+de los paquetes. `node_modules` queda en el volumen del laboratorio. Si cambias
+las dependencias, repite `start`.
+
 ### Analizar con Oxlint, jscpd y Bun
 
 Usa `check` para iniciar o reutilizar el laboratorio, sincronizar el proyecto y
@@ -38,8 +45,8 @@ cargo run -- check /ruta/al/proyecto --type-check --watch
 Por defecto, `check` ejecuta el análisis rápido. Con `--type-check`, Oxlint
 usa tsrs para activar las reglas que requieren tipos y emitir diagnósticos
 de TypeScript en los archivos que analiza. Ambos modos publican sus
-resultados en `findings`. Si el proyecto importa paquetes externos, instala
-sus dependencias en el laboratorio. SQA omite `node_modules` al sincronizar.
+resultados en `findings`. SQA omite `node_modules` al sincronizar; las
+dependencias se instalan en el laboratorio con `start` (ver abajo).
 
 jscpd publica cada clon como dos advertencias, una en cada copia, con la regla
 `exact` (u otro tipo de clon) y la ubicación de la otra copia en el mensaje.

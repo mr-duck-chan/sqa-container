@@ -51,6 +51,8 @@ RUN printf '%s\n' '{"rules":[{"id":"@secretlint/secretlint-rule-preset-recommend
     && printf '%s\n' '**/*.test.*' '**/*.spec.*' '**/test/**' '**/tests/**' '**/__tests__/**' \
     > /opt/sqa/secretlintignore \
     && secretlint --version
+COPY tools/bin/sqa-deps.cjs /usr/local/bin/sqa-deps
+RUN chmod 755 /usr/local/bin/sqa-deps
 # The runner's output goes to stderr; stdout only carries the JSON result for `check`.
 RUN printf '%s\n' '#!/bin/sh' \
     'node -e '\''const t=require("./package.json").scripts?.test; process.exit(t && !t.includes("no test specified") ? 0 : 3)'\'' 2>/dev/null \' \

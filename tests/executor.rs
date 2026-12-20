@@ -237,10 +237,10 @@ fn check_findings(root: &Path) -> Result<()> {
         (&"jscpd".into(), &2.into())
     );
     let runs = history(root, &[]);
-    // Newest first: tests, audit, Secretlint, Knip, jscpd, then Oxlint's large report.
-    assert_eq!(runs[0]["program"], "sqa-test");
-    assert_eq!(runs[4]["program"], "sqa-jscpd");
-    assert_eq!(runs[5]["truncated"], true);
+    // Newest first: deps, tests, audit, Secretlint, Knip, jscpd, then Oxlint's large report.
+    assert_eq!(runs[0]["program"], "sqa-deps");
+    assert_eq!(runs[5]["program"], "sqa-jscpd");
+    assert_eq!(runs[6]["truncated"], true);
     assert_eq!(findings(&["--severity", "error"])[0]["file"], "broken.ts");
     let warnings = findings(&["--file", "example.ts", "--severity", "warning"]);
     assert_eq!(warnings.as_array().unwrap().len(), 302);

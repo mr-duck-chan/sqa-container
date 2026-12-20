@@ -33,6 +33,10 @@ const BUILD_FILES: &[(&str, &[u8])] = &[
         "tools/oxlint/.oxlintrc.json",
         include_bytes!("../../../tools/oxlint/.oxlintrc.json"),
     ),
+    (
+        "tools/bin/sqa-deps.cjs",
+        include_bytes!("../../../tools/bin/sqa-deps.cjs"),
+    ),
 ];
 const OWNER: &str = "sqa.project";
 const RUNTIME: &str = "youki";

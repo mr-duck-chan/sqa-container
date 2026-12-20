@@ -99,6 +99,23 @@ struct Advisory {
     vulnerable_versions: String,
 }
 
+/// Report printed by SQA's own scripts in the image (sqa-deps).
+#[derive(Deserialize)]
+struct Own {
+    files: Option<usize>,
+    findings: Vec<Finding>,
+}
+
+#[derive(Deserialize)]
+struct Finding {
+    file: String,
+    line: Option<u32>,
+    column: Option<u32>,
+    severity: String,
+    rule: String,
+    message: String,
+}
+
 #[derive(Deserialize)]
 struct Tests {
     ran: bool,
@@ -123,6 +140,7 @@ fn analyzer(program: &str) -> Result<&'static str> {
         "secretlint" => Ok("secretlint"),
         "sqa-audit" => Ok("audit"),
         "sqa-test" => Ok("test"),
+        "sqa-deps" => Ok("deps"),
         _ => Err(format!("{program} no publica hallazgos").into()),
     }
 }
@@ -340,6 +358,29 @@ fn tests(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, Option<usize>)> {
     Ok((rows, None))
 }
 
+fn own(program: &str, code: u8, stdout: &[u8]) -> Result<(Vec<Row>, Option<usize>)> {
+    if code != 0 {
+        return Err(format!("{program} terminó con código {code}").into());
+    }
+    let report: Own = serde_json::from_slice(stdout)
+        .map_err(|e| format!("informe de {program} inválido: {e}"))?;
+    let mut rows = Vec::new();
+    for f in report.findings {
+        if !matches!(f.severity.as_str(), "warning" | "error") || f.file.is_empty() {
+            return Err(format!("hallazgo de {program} inválido").into());
+        }
+        rows.push((
+            f.file,
+            f.line,
+            f.column,
+            f.severity,
+            Some(f.rule),
+            f.message,
+        ));
+    }
+    Ok((rows, report.files))
+}
+
 impl ResultStore {
     // Different CLI processes can finish in the opposite order to their starts.
     pub fn begin(&self, program: &str) -> Result<i64> {
@@ -365,7 +406,8 @@ impl ResultStore {
             "knip" => knip(code, stdout)?,
             "secretlint" => secretlint(code, stdout)?,
             "audit" => audit(code, stdout)?,
-            _ => tests(code, stdout)?,
+            "test" => tests(code, stdout)?,
+            _ => own(program, code, stdout)?,
         };
         let tx = self.0.transaction()?;
         if tx.execute(
@@ -591,6 +633,33 @@ mod tests {
                     .is_err()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn parses_reports_from_sqa_scripts() -> Result<()> {
+        let mut db = ResultStore::connect(Path::new(":memory:"))?;
+        let deps = br#"{"files":null,"findings":[{"file":"package.json","line":12,"column":null,
+            "severity":"warning","rule":"heavy-dependency","message":"next ocupa 120.0 MB en node_modules"}]}"#;
+        let summary = db.publish("sqa-deps", db.begin("sqa-deps")?, 0, deps)?;
+        assert_eq!(
+            (summary["analyzer"].clone(), summary["warnings"].clone()),
+            (json!("deps"), json!(1))
+        );
+        assert_eq!(
+            db.findings(Some("package.json"), Some("warning"), false)?[0]["line"],
+            12
+        );
+        let bad = br#"{"files":null,"findings":[{"file":"","line":null,"column":null,
+            "severity":"warning","rule":"x","message":"x"}]}"#;
+        assert!(
+            db.publish("sqa-deps", db.begin("sqa-deps")?, 0, bad)
+                .is_err()
+        );
+        assert!(
+            db.publish("sqa-deps", db.begin("sqa-deps")?, 1, deps)
+                .is_err()
+        );
         Ok(())
     }
 }

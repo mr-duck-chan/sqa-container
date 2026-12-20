@@ -65,6 +65,7 @@ suele ser datos o configuración. Para la salida normal de consola, usa
 | `knip` | Un aviso por archivo, export o dependencia sin usar; la regla es el tipo de problema. Usa la configuración de Knip del proyecto si existe. |
 | `secretlint` | Un error por secreto, con la regla de `preset-recommend` que lo detectó. El mensaje oculta el secreto. Omite los archivos de pruebas (`*.test.*`, `*.spec.*`, `test/`, `tests/`, `__tests__/`), además de lo que indique el `.secretlintignore` del proyecto. `.env` nunca se sincroniza. |
 | `audit` | Una entrada en `package.json` por aviso de seguridad; `high` y `critical` son errores. Copia el `package.json` y el lockfile del proyecto a un directorio temporal, genera allí un `bun.lock` y ejecuta `bun audit`. Necesita red. No admite workspaces. |
+| `deps` | Avisos en `package.json` para cada dependencia de producción que ocupa más de 10 MB en `node_modules` y para cada paquete listado en `dependencies` o `devDependencies` que está instalado en varias versiones. |
 | `test` | Ejecuta `bun run test` si el proyecto define el script (salvo el `no test specified` de `npm init`). Su salida va a la terminal; si falla, publica un error en `package.json`. |
 
 Cada analizador imprime una línea de resumen JSON con su nombre, generación,
@@ -103,7 +104,8 @@ actualizan `findings`.
 | --- | --- |
 | [tools/package.json](tools/package.json) | Fija las versiones de Oxlint, jscpd, tsrs, Knip y Secretlint con su `preset-recommend`. |
 | [tools/bun.lock](tools/bun.lock) | Fija las dependencias que instala Bun con `--frozen-lockfile`. |
-| [tools/oxlint/.oxlintrc.json](tools/oxlint/.oxlintrc.json) | Activa `correctness` como advertencia con los plugins Unicorn, TypeScript y OXC. |
+| [tools/oxlint/.oxlintrc.json](tools/oxlint/.oxlintrc.json) | Activa `correctness` y `perf` como advertencia con los plugins Unicorn, TypeScript y OXC. |
+| [tools/bin/sqa-deps.cjs](tools/bin/sqa-deps.cjs) | Script del analizador `deps`. |
 
 El [Dockerfile](crates/sqa-docker/Dockerfile) fija la versión de Bun e instala
 las herramientas en `/opt/sqa`. Copia las reglas de SQA a `/.oxlintrc.json`,
@@ -115,9 +117,9 @@ ejecuta `bun install --lockfile-only --ignore-scripts` desde `tools/` con la
 misma versión de Bun que fija el Dockerfile; otras versiones pierden el campo
 `libc` del lockfile.
 Vuelve a compilar SQA tras cambiar cualquiera de estos archivos. El binario
-incluye solo el Dockerfile y los tres archivos de la tabla como contexto de
+incluye solo el Dockerfile y los archivos de la tabla como contexto de
 construcción. SQA reutiliza la imagen por etiqueta de Node y huella de esos
-cuatro archivos. La primera construcción requiere acceso al registro de
+archivos. La primera construcción requiere acceso al registro de
 imágenes y a npm.
 
 ### Supervisar varios proyectos

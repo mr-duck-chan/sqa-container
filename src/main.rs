@@ -93,7 +93,7 @@ fn job(program: &str, args: Vec<&str>) -> Job {
     }
 }
 
-/// Oxlint, jscpd's duplicate scan, Knip, Secretlint, the dependency audit and the project's tests.
+/// Oxlint, jscpd, Knip, Secretlint, the dependency audit, the tests and dependency weight.
 fn analyzers(type_check: bool) -> Vec<Job> {
     // `start` installs dependencies into the workspace, even in projects without a .gitignore.
     let mut args = vec!["--threads", "1", "--format", "json"];
@@ -121,6 +121,7 @@ fn analyzers(type_check: bool) -> Vec<Job> {
         ),
         job("sqa-audit", vec![]),
         job("sqa-test", vec![]),
+        job("sqa-deps", vec![]),
     ]
 }
 

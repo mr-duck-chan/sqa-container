@@ -25,7 +25,7 @@ RUN printf '%s\n' '#!/bin/sh' \
 RUN printf '%s\n' '#!/bin/sh' \
     'out=$(mktemp -d) || exit 2' \
     'trap '\''rm -rf "$out"'\'' EXIT' \
-    'jscpd --silent --reporters json --output "$out" --ignore "**/node_modules/**,**/*.json,**/*.sql,**/*.yaml,**/*.yml" "$@" > /dev/null || exit' \
+    'jscpd --silent --reporters json --output "$out" --ignore "**/node_modules/**,**/*.json,**/*.sql,**/*.yaml,**/*.yml,**/*.test.*,**/*.spec.*,**/test/**,**/tests/**,**/__tests__/**" "$@" > /dev/null || exit' \
     'cat "$out/jscpd-report.json"' > /usr/local/bin/sqa-jscpd \
     && chmod 755 /usr/local/bin/sqa-jscpd \
     && jscpd --version

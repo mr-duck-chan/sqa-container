@@ -58,7 +58,9 @@ jscpd publica cada clon como dos advertencias, una en cada copia, con la regla
 `exact` (u otro tipo de clon) y la ubicación de la otra copia en el mensaje.
 El laboratorio incluye `sqa-jscpd`, que ejecuta jscpd e imprime su informe
 JSON. Omite `node_modules` y los archivos JSON, SQL y YAML, cuya repetición
-suele ser datos o configuración. Para la salida normal de consola, usa
+suele ser datos o configuración, y los archivos de pruebas (`*.test.*`, `*.spec.*`,
+`test/`, `tests/`, `__tests__/`), donde repetir la preparación mantiene cada prueba
+legible. Para la salida normal de consola, usa
 `run -- jscpd .`.
 
 | Analizador | Hallazgos |

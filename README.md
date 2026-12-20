@@ -63,7 +63,7 @@ suele ser datos o configuración. Para la salida normal de consola, usa
 | Analizador | Hallazgos |
 | --- | --- |
 | `knip` | Un aviso por archivo, export o dependencia sin usar; la regla es el tipo de problema. Usa la configuración de Knip del proyecto si existe. |
-| `secretlint` | Un error por secreto, con la regla de `preset-recommend` que lo detectó. El mensaje oculta el secreto. `.env` nunca se sincroniza. |
+| `secretlint` | Un error por secreto, con la regla de `preset-recommend` que lo detectó. El mensaje oculta el secreto. Omite los archivos de pruebas (`*.test.*`, `*.spec.*`, `test/`, `tests/`, `__tests__/`), además de lo que indique el `.secretlintignore` del proyecto. `.env` nunca se sincroniza. |
 | `audit` | Una entrada en `package.json` por aviso de seguridad; `high` y `critical` son errores. Copia el `package.json` y el lockfile del proyecto a un directorio temporal, genera allí un `bun.lock` y ejecuta `bun audit`. Necesita red. No admite workspaces. |
 | `test` | Ejecuta `bun run test` si el proyecto define el script (salvo el `no test specified` de `npm init`). Su salida va a la terminal; si falla, publica un error en `package.json`. |
 

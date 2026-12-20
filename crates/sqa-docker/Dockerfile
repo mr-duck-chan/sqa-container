@@ -48,6 +48,8 @@ RUN printf '%s\n' '#!/bin/sh' \
     && knip --version
 RUN printf '%s\n' '{"rules":[{"id":"@secretlint/secretlint-rule-preset-recommend"}]}' \
     > /opt/sqa/secretlintrc.json \
+    && printf '%s\n' '**/*.test.*' '**/*.spec.*' '**/test/**' '**/tests/**' '**/__tests__/**' \
+    > /opt/sqa/secretlintignore \
     && secretlint --version
 # The runner's output goes to stderr; stdout only carries the JSON result for `check`.
 RUN printf '%s\n' '#!/bin/sh' \

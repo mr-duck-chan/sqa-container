@@ -111,6 +111,9 @@ fn analyzers(type_check: bool) -> Vec<Job> {
             vec![
                 "--secretlintrc",
                 "/opt/sqa/secretlintrc.json",
+                // Test fixtures hold fake credentials; the project's .secretlintignore still applies.
+                "--secretlintignore",
+                "/opt/sqa/secretlintignore",
                 "--format",
                 "json",
                 "**/*",

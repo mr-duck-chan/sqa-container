@@ -243,7 +243,7 @@ async fn session(
             frame.render_widget(log.borrow_mut().tail(inner.height), inner);
             let help = match confirm {
                 true => "s confirmar · cualquier otra tecla cancela",
-                false => "↑/↓ elegir · RePág/AvPág desplazar · s iniciar · x detener · c analizar · t con tipos · l nivel · d eliminar · q salir",
+                false => "↑/↓ elegir · rueda/RePág/AvPág desplazar · m ratón/copiar · s iniciar · x detener · c analizar · t con tipos · l nivel · d eliminar · q salir",
             };
             frame.render_widget(Line::from(help).dim(), foot);
         })?;

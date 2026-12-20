@@ -1,4 +1,10 @@
-use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::{
+    event::{
+        DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEventKind,
+        KeyModifiers, MouseEventKind,
+    },
+    execute,
+};
 use futures_util::StreamExt;
 use ratatui::{
     DefaultTerminal, Frame,
@@ -11,8 +17,8 @@ use std::{collections::VecDeque, io};
 
 // shortcut: output older than this is dropped, raise it if users scroll back further.
 const MAX_LINES: usize = 2000;
-/// Lines moved per PgUp/PgDn.
-const STEP: usize = 10;
+/// Lines moved per PgUp/PgDn or mouse wheel notch.
+const STEP: usize = 3;
 
 pub enum Key {
     Rerun,
@@ -99,15 +105,27 @@ impl Log {
 pub struct Screen {
     terminal: DefaultTerminal,
     keys: EventStream,
+    /// Whether the wheel scrolls; off leaves the terminal's own text selection working.
+    mouse: bool,
 }
 
 impl Screen {
     pub fn new() -> io::Result<Self> {
-        // No mouse capture, so the terminal keeps native text selection for copying.
-        Ok(Self {
+        let mut screen = Self {
             terminal: ratatui::try_init()?,
             keys: EventStream::new(),
-        })
+            mouse: false,
+        };
+        screen.toggle_mouse()?;
+        Ok(screen)
+    }
+
+    fn toggle_mouse(&mut self) -> io::Result<()> {
+        self.mouse = !self.mouse;
+        match self.mouse {
+            true => execute!(io::stdout(), EnableMouseCapture),
+            false => execute!(io::stdout(), DisableMouseCapture),
+        }
     }
 
     pub fn render(&mut self, view: impl FnOnce(&mut Frame)) -> io::Result<()> {
@@ -126,7 +144,7 @@ impl Screen {
             frame.render_widget(Line::from(status).bold().reversed(), head);
             frame.render_widget(log.tail(body.height), body);
             frame.render_widget(
-                Line::from("r reejecutar · p pausar/reanudar · c limpiar · RePág/AvPág desplazar · q salir").dim(),
+                Line::from("r reejecutar · p pausar/reanudar · c limpiar · rueda/RePág/AvPág desplazar · m ratón/copiar · q salir").dim(),
                 foot,
             );
         })
@@ -134,17 +152,27 @@ impl Screen {
 
     /// Next key press; `None` for other events (such as a resize) that only need a redraw.
     /// Raw mode turns Ctrl-C into a key press instead of SIGINT, so it is reported as Esc.
+    /// The mouse wheel is reported as PgUp/PgDn; `m` toggles the mouse and is not reported.
     pub async fn press(&mut self) -> io::Result<Option<KeyCode>> {
         let Some(event) = self.keys.next().await else {
             return Ok(Some(KeyCode::Esc));
         };
-        let Event::Key(key) = event? else {
-            return Ok(None);
+        let key = match event? {
+            Event::Key(key) => key,
+            Event::Mouse(mouse) => {
+                return Ok(match mouse.kind {
+                    MouseEventKind::ScrollUp => Some(KeyCode::PageUp),
+                    MouseEventKind::ScrollDown => Some(KeyCode::PageDown),
+                    _ => None,
+                });
+            }
+            _ => return Ok(None),
         };
         if key.kind != KeyEventKind::Press {
             return Ok(None);
         }
         Ok(Some(match key.code {
+            KeyCode::Char('m') => return self.toggle_mouse().map(|()| None),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => KeyCode::Esc,
             code => code,
         }))
@@ -165,6 +193,7 @@ impl Screen {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
         ratatui::restore();
     }
 }

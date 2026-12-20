@@ -29,3 +29,30 @@ RUN printf '%s\n' '#!/bin/sh' \
     'cat "$out/jscpd-report.json"' > /usr/local/bin/sqa-jscpd \
     && chmod 755 /usr/local/bin/sqa-jscpd \
     && jscpd --version
+# bun audit needs a bun.lock; build one outside the workspace from the project's own lockfile.
+# shortcut: only the root package.json is copied, so workspaces (monorepos) fail; copy members if needed.
+RUN printf '%s\n' '#!/bin/sh' \
+    '[ -f package.json ] || { echo "{}"; exit 0; }' \
+    'out=$(mktemp -d) || exit 2' \
+    'trap '\''rm -rf "$out"'\'' EXIT' \
+    'for f in package.json package-lock.json yarn.lock pnpm-lock.yaml bun.lock; do [ ! -f "$f" ] || cp "$f" "$out" || exit 2; done' \
+    'cd "$out" && bun install --lockfile-only --ignore-scripts >&2 || exit 2' \
+    '[ -f bun.lock ] || { echo "{}"; exit 0; }' \
+    'exec bun audit --json' > /usr/local/bin/sqa-audit \
+    && chmod 755 /usr/local/bin/sqa-audit
+RUN printf '%s\n' '#!/bin/sh' \
+    '[ -f package.json ] || { echo "{\"issues\":[]}"; exit 0; }' \
+    '# Raw transfer needs a buffer larger than the lab memory limit; parsing then fails silently.' \
+    'KNIP_DISABLE_RAW_TRANSFER=1 exec knip --reporter json --no-progress --no-exit-code "$@"' > /usr/local/bin/sqa-knip \
+    && chmod 755 /usr/local/bin/sqa-knip \
+    && knip --version
+RUN printf '%s\n' '{"rules":[{"id":"@secretlint/secretlint-rule-preset-recommend"}]}' \
+    > /opt/sqa/secretlintrc.json \
+    && secretlint --version
+# The runner's output goes to stderr; stdout only carries the JSON result for `check`.
+RUN printf '%s\n' '#!/bin/sh' \
+    'node -e '\''const t=require("./package.json").scripts?.test; process.exit(t && !t.includes("no test specified") ? 0 : 3)'\'' 2>/dev/null \' \
+    '  || { echo "{\"ran\":false}"; exit 0; }' \
+    'bun run test >&2' \
+    'echo "{\"ran\":true,\"code\":$?}"' > /usr/local/bin/sqa-test \
+    && chmod 755 /usr/local/bin/sqa-test

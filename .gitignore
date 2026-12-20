@@ -1,3 +1,4 @@
 /target
 /.beads/
 /.codegraph/
+node_modules/

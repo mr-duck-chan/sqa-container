@@ -2,6 +2,7 @@ use crate::{ResultStore, docker::Result};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 struct Report {
@@ -69,6 +70,41 @@ struct Location {
     column: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Scanned {
+    file_path: String,
+    messages: Vec<Secret>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Secret {
+    message: String,
+    rule_id: String,
+    severity: String,
+    loc: Range,
+}
+
+#[derive(Deserialize)]
+struct Range {
+    start: Span,
+}
+
+#[derive(Deserialize)]
+struct Advisory {
+    title: String,
+    severity: String,
+    url: String,
+    vulnerable_versions: String,
+}
+
+#[derive(Deserialize)]
+struct Tests {
+    ran: bool,
+    code: Option<u8>,
+}
+
 /// file, line, column, severity, rule, message
 type Row = (
     String,
@@ -83,11 +119,15 @@ fn analyzer(program: &str) -> Result<&'static str> {
     match program {
         "oxlint" => Ok("oxlint"),
         "sqa-jscpd" => Ok("jscpd"),
+        "sqa-knip" => Ok("knip"),
+        "secretlint" => Ok("secretlint"),
+        "sqa-audit" => Ok("audit"),
+        "sqa-test" => Ok("test"),
         _ => Err(format!("{program} no publica hallazgos").into()),
     }
 }
 
-fn oxlint(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, usize)> {
+fn oxlint(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, Option<usize>)> {
     if code > 1 {
         return Err(format!("Oxlint terminó con código {code}").into());
     }
@@ -126,11 +166,11 @@ fn oxlint(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, usize)> {
             d.message,
         ));
     }
-    Ok((rows, report.number_of_files))
+    Ok((rows, Some(report.number_of_files)))
 }
 
 /// Each clone becomes one warning per side, pointing at the other copy.
-fn jscpd(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, usize)> {
+fn jscpd(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, Option<usize>)> {
     if code != 0 {
         return Err(format!("jscpd terminó con código {code}").into());
     }
@@ -163,7 +203,141 @@ fn jscpd(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, usize)> {
             ));
         }
     }
-    Ok((rows, report.statistics.total.sources))
+    Ok((rows, Some(report.statistics.total.sources)))
+}
+
+/// Every Knip issue type (unused files, exports, dependencies...) becomes a warning.
+fn knip(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, Option<usize>)> {
+    if code != 0 {
+        return Err(format!("Knip terminó con código {code}").into());
+    }
+    let report: Value =
+        serde_json::from_slice(stdout).map_err(|e| format!("informe de Knip inválido: {e}"))?;
+    let mut rows = Vec::new();
+    for issue in report["issues"]
+        .as_array()
+        .ok_or("informe de Knip sin issues")?
+    {
+        let file = issue["file"].as_str().filter(|f| !f.is_empty());
+        let file = file.ok_or("issue de Knip sin archivo")?;
+        for (kind, items) in issue.as_object().into_iter().flatten() {
+            for item in items.as_array().into_iter().flatten() {
+                // `duplicates` lists groups of names exported twice.
+                let names: Vec<&str> = match item.as_array() {
+                    Some(group) => group.iter().filter_map(|i| i["name"].as_str()).collect(),
+                    None => item["name"].as_str().into_iter().collect(),
+                };
+                if names.is_empty() {
+                    return Err(format!("issue de Knip inválido en {file}").into());
+                }
+                let at = item.as_array().and_then(|g| g.first()).unwrap_or(item);
+                let number = |k: &str| at[k].as_u64().and_then(|n| u32::try_from(n).ok());
+                rows.push((
+                    file.trim_start_matches("./").to_owned(),
+                    number("line"),
+                    number("col"),
+                    "warning".into(),
+                    Some(kind.clone()),
+                    match kind.as_str() {
+                        "files" => "archivo sin usar".into(),
+                        _ => names.join(", "),
+                    },
+                ));
+            }
+        }
+    }
+    Ok((rows, None))
+}
+
+/// Secretlint masks the secret in its message, so the store never holds it.
+fn secretlint(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, Option<usize>)> {
+    if code > 1 {
+        return Err(format!("Secretlint terminó con código {code}").into());
+    }
+    let report: Vec<Scanned> = serde_json::from_slice(stdout)
+        .map_err(|e| format!("informe de Secretlint inválido: {e}"))?;
+    if code == 1 && report.iter().all(|f| f.messages.is_empty()) {
+        return Err("Secretlint falló sin informar secretos".into());
+    }
+    let mut rows = Vec::new();
+    for scanned in &report {
+        // `sqa exec` runs every analyzer from the synced project.
+        let file = scanned.file_path.strip_prefix("/workspace/live/");
+        let file = file.ok_or("ruta de Secretlint fuera del proyecto")?;
+        for m in &scanned.messages {
+            rows.push((
+                file.to_owned(),
+                Some(m.loc.start.line),
+                // Secretlint counts columns from 0.
+                Some(m.loc.start.column + 1),
+                if m.severity == "error" {
+                    "error"
+                } else {
+                    "warning"
+                }
+                .into(),
+                Some(
+                    m.rule_id
+                        .trim_start_matches("@secretlint/secretlint-rule-")
+                        .to_owned(),
+                ),
+                m.message.clone(),
+            ));
+        }
+    }
+    Ok((rows, Some(report.len())))
+}
+
+/// Advisories are reported on package.json; high and critical ones are errors.
+fn audit(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, Option<usize>)> {
+    if code > 1 {
+        return Err(format!("la auditoría terminó con código {code}").into());
+    }
+    let report: BTreeMap<String, Vec<Advisory>> = serde_json::from_slice(stdout)
+        .map_err(|e| format!("informe de auditoría inválido: {e}"))?;
+    if code == 1 && report.values().all(Vec::is_empty) {
+        return Err("la auditoría falló sin informar vulnerabilidades".into());
+    }
+    let mut rows = Vec::new();
+    for (package, advisories) in report {
+        for a in advisories {
+            let severe = matches!(a.severity.as_str(), "high" | "critical");
+            rows.push((
+                "package.json".into(),
+                None,
+                None,
+                if severe { "error" } else { "warning" }.into(),
+                Some(a.url.rsplit('/').next().unwrap_or(&a.url).to_owned()),
+                format!(
+                    "{package} {}: {} ({})",
+                    a.vulnerable_versions, a.title, a.severity
+                ),
+            ));
+        }
+    }
+    Ok((rows, None))
+}
+
+/// The project's `test` script; any runner, so only its exit code is known.
+fn tests(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, Option<usize>)> {
+    if code != 0 {
+        return Err(format!("sqa-test terminó con código {code}").into());
+    }
+    let report: Tests =
+        serde_json::from_slice(stdout).map_err(|e| format!("informe de pruebas inválido: {e}"))?;
+    let rows = match (report.ran, report.code) {
+        (false, _) | (true, Some(0)) => Vec::new(),
+        (true, Some(code)) => vec![(
+            "package.json".into(),
+            None,
+            None,
+            "error".into(),
+            Some("test".into()),
+            format!("las pruebas terminaron con código {code}"),
+        )],
+        (true, None) => return Err("informe de pruebas sin código".into()),
+    };
+    Ok((rows, None))
 }
 
 impl ResultStore {
@@ -187,7 +361,11 @@ impl ResultStore {
         let analyzer = analyzer(program)?;
         let (rows, files) = match analyzer {
             "oxlint" => oxlint(code, stdout)?,
-            _ => jscpd(code, stdout)?,
+            "jscpd" => jscpd(code, stdout)?,
+            "knip" => knip(code, stdout)?,
+            "secretlint" => secretlint(code, stdout)?,
+            "audit" => audit(code, stdout)?,
+            _ => tests(code, stdout)?,
         };
         let tx = self.0.transaction()?;
         if tx.execute(
@@ -348,6 +526,71 @@ mod tests {
             br#"{"statistics":{"total":{"sources":0}},"duplicates":[]}"#,
         )?;
         assert_eq!(db.findings(None, None, true)?["total"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn parses_knip_secretlint_audit_and_test_reports() -> Result<()> {
+        let mut db = ResultStore::connect(Path::new(":memory:"))?;
+        let knip = br#"{"issues":[{"file":"src/orphan.js","files":[{"name":"src/orphan.js"}],
+            "exports":[]},{"file":"package.json","dependencies":[{"name":"is-number","line":2,"col":38}],
+            "duplicates":[[{"name":"a","line":3,"col":1},{"name":"b"}]]}]}"#;
+        let summary = db.publish("sqa-knip", db.begin("sqa-knip")?, 0, knip)?;
+        assert_eq!(
+            (summary["warnings"].clone(), summary["files"].clone()),
+            (json!(3), Value::Null)
+        );
+        let secrets = br#"[{"filePath":"/workspace/live/package.json","messages":[]},
+            {"filePath":"/workspace/live/src/config.js","messages":[{"message":"found GitHub Token: ****",
+            "ruleId":"@secretlint/secretlint-rule-github","severity":"error",
+            "loc":{"start":{"line":1,"column":15},"end":{"line":1,"column":55}}}]}]"#;
+        let summary = db.publish("secretlint", db.begin("secretlint")?, 1, secrets)?;
+        assert_eq!(
+            (summary["errors"].clone(), summary["files"].clone()),
+            (json!(1), json!(2))
+        );
+        let audit = br#"{"lodash":[{"title":"Command Injection","severity":"high","vulnerable_versions":"<4.17.21",
+            "url":"https://github.com/advisories/GHSA-35jh-r3h4-6jhm"},{"title":"ReDoS","severity":"moderate",
+            "vulnerable_versions":"<4.17.21","url":"https://github.com/advisories/GHSA-29mw-wpgm-hmr9"}]}"#;
+        let summary = db.publish("sqa-audit", db.begin("sqa-audit")?, 1, audit)?;
+        assert_eq!(
+            (summary["errors"].clone(), summary["warnings"].clone()),
+            (json!(1), json!(1))
+        );
+        db.publish(
+            "sqa-test",
+            db.begin("sqa-test")?,
+            0,
+            br#"{"ran":true,"code":1}"#,
+        )?;
+        assert_eq!(
+            db.findings(Some("src/config.js"), None, false)?,
+            json!([{"analyzer":"secretlint","file":"src/config.js","line":1,"column":16,
+            "severity":"error","rule":"github","message":"found GitHub Token: ****","generation":1}])
+        );
+        assert_eq!(
+            db.findings(Some("package.json"), Some("error"), false)?,
+            json!([
+                {"analyzer":"audit","file":"package.json","line":null,"column":null,"severity":"error",
+                 "rule":"GHSA-35jh-r3h4-6jhm","message":"lodash <4.17.21: Command Injection (high)",
+                 "generation":1},
+                {"analyzer":"test","file":"package.json","line":null,"column":null,"severity":"error",
+                 "rule":"test","message":"las pruebas terminaron con código 1","generation":1}
+            ])
+        );
+        db.publish("sqa-test", db.begin("sqa-test")?, 0, br#"{"ran":false}"#)?;
+        assert_eq!(db.findings(None, None, true)?["total"], 6);
+        for (program, code, bytes) in [
+            ("secretlint", 1, &br#"[]"#[..]),
+            ("sqa-audit", 1, br#"{}"#),
+            ("sqa-knip", 2, br#"{"issues":[]}"#),
+            ("sqa-test", 0, br#"{"ran":true}"#),
+        ] {
+            assert!(
+                db.publish(program, db.begin(program)?, code, bytes)
+                    .is_err()
+            );
+        }
         Ok(())
     }
 }

@@ -122,15 +122,18 @@ fn summary(s: &Value) -> Line<'static> {
         _ => text.fg(color).bold(),
     };
     let (errors, warnings) = (count("errors"), count("warnings"));
-    Line::from(vec![
-        s["analyzer"].as_str().unwrap_or("?").to_owned().bold(),
-        " · ".dim(),
-        format!("{} archivos", count("files")).into(),
+    let mut line = vec![s["analyzer"].as_str().unwrap_or("?").to_owned().bold()];
+    // Knip, audit and tests do not report how many files they read.
+    if let Some(files) = s["files"].as_u64() {
+        line.extend([" · ".dim(), format!("{files} archivos").into()]);
+    }
+    line.extend([
         " · ".dim(),
         paint(errors, format!("{errors} errores"), Color::Red),
         " · ".dim(),
         paint(warnings, format!("{warnings} avisos"), Color::Yellow),
-    ])
+    ]);
+    Line::from(line)
 }
 
 fn shown(path: &Path) -> String {

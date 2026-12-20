@@ -29,10 +29,13 @@ pnpm y Bun. No escribe un lockfile nuevo ni ejecuta los scripts de instalación
 de los paquetes. `node_modules` queda en el volumen del laboratorio. Si cambias
 las dependencias, repite `start`.
 
-### Analizar con Oxlint, jscpd y Bun
+### Analizar con Oxlint, jscpd, Knip, Secretlint y Bun
 
 Usa `check` para iniciar o reutilizar el laboratorio, sincronizar el proyecto y
-analizarlo con Oxlint y después buscar código duplicado con jscpd. Añade `--watch` para repetir el análisis al editar.
+ejecutar, en orden, Oxlint, jscpd (código duplicado), Knip (archivos, exports y
+dependencias sin usar), Secretlint (secretos en el código), la auditoría de
+dependencias de Bun y el script `test` del proyecto. Añade `--watch` para
+repetir el análisis al editar.
 Con el directorio omitido se usa el actual.
 
 ```sh
@@ -55,10 +58,17 @@ JSON. Omite `node_modules` y los archivos JSON, SQL y YAML, cuya repetición
 suele ser datos o configuración. Para la salida normal de consola, usa
 `run -- jscpd .`.
 
+| Analizador | Hallazgos |
+| --- | --- |
+| `knip` | Un aviso por archivo, export o dependencia sin usar; la regla es el tipo de problema. Usa la configuración de Knip del proyecto si existe. |
+| `secretlint` | Un error por secreto, con la regla de `preset-recommend` que lo detectó. El mensaje oculta el secreto. `.env` nunca se sincroniza. |
+| `audit` | Una entrada en `package.json` por aviso de seguridad; `high` y `critical` son errores. Copia el `package.json` y el lockfile del proyecto a un directorio temporal, genera allí un `bun.lock` y ejecuta `bun audit`. Necesita red. No admite workspaces. |
+| `test` | Ejecuta `bun run test` si el proyecto define el script (salvo el `no test specified` de `npm init`). Su salida va a la terminal; si falla, publica un error en `package.json`. |
+
 Cada analizador imprime una línea de resumen JSON con su nombre, generación,
-archivos analizados, errores y advertencias. Una ejecución individual devuelve
-el código más alto de los analizadores; jscpd solo devuelve 0 o falla. Las advertencias por sí solas permiten la salida 0. Los errores de
-código y la ausencia de archivos analizables producen la salida 1.
+archivos analizados (`null` en Knip, la auditoría y las pruebas), errores y
+advertencias. `check` termina con 1 si algún analizador publica errores o
+falla, y con 0 si solo hay advertencias.
 
 Consulta los hallazgos guardados desde otra terminal, incluso sin Docker:
 
@@ -89,7 +99,7 @@ actualizan `findings`.
 
 | Archivo | Función |
 | --- | --- |
-| [tools/package.json](tools/package.json) | Fija las versiones de Oxlint, jscpd y tsrs. |
+| [tools/package.json](tools/package.json) | Fija las versiones de Oxlint, jscpd, tsrs, Knip y Secretlint con su `preset-recommend`. |
 | [tools/bun.lock](tools/bun.lock) | Fija las dependencias que instala Bun con `--frozen-lockfile`. |
 | [tools/oxlint/.oxlintrc.json](tools/oxlint/.oxlintrc.json) | Activa `correctness` como advertencia con los plugins Unicorn, TypeScript y OXC. |
 
@@ -98,7 +108,7 @@ las herramientas en `/opt/sqa`. Copia las reglas de SQA a `/.oxlintrc.json`,
 fuera del volumen del proyecto. Si el proyecto incluye su propio
 `.oxlintrc.json`, Oxlint usa esa configuración más cercana.
 
-Para actualizar Oxlint, jscpd o tsrs, fija la nueva versión en `tools/package.json` y
+Para actualizar cualquiera de estas herramientas, fija la nueva versión en `tools/package.json` y
 ejecuta `bun install --lockfile-only --ignore-scripts` desde `tools/` con la
 misma versión de Bun que fija el Dockerfile; otras versiones pierden el campo
 `libc` del lockfile.
@@ -128,7 +138,7 @@ cargo run -- register
 ```
 
 Elige un proyecto con `↑`/`↓` o `j`/`k`. `s` inicia, `x` detiene y `c`
-sincroniza y analiza con Oxlint y jscpd, con la salida en el panel inferior. Se
+sincroniza y ejecuta todos los analizadores de `check`, con la salida en el panel inferior. Se
 ejecuta una acción a la vez. `t` hace lo mismo que `c` con `--type-check`,
 para ver también los diagnósticos de TypeScript de tsrs. `q` sale.
 

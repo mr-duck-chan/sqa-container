@@ -2,8 +2,11 @@
   "name": "sqa-tools",
   "private": true,
   "dependencies": {
+    "@secretlint/secretlint-rule-preset-recommend": "13.1.0",
     "jscpd": "5.4.4",
+    "knip": "6.57.0",
     "oxlint": "1.98.0",
+    "secretlint": "14.1.0",
     "tsrs": "7.1.0"
   }
 }

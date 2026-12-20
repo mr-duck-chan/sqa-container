@@ -57,6 +57,8 @@ async fn run_one(
         if let Some((generation, db)) = scan {
             let summary = db.publish(&job.program, generation, code, &report.into_inner())?;
             emit(Output::Stdout(format!("{summary}\n").as_bytes()))?;
+            // Tools disagree on exit codes (Knip and audit exit 1 on warnings); errors decide.
+            return Ok(u8::from(summary["errors"] != 0));
         }
         Ok(code)
     });
@@ -91,14 +93,32 @@ fn job(program: &str, args: Vec<&str>) -> Job {
     }
 }
 
-/// Oxlint, then jscpd's duplicate scan.
+/// Oxlint, jscpd's duplicate scan, Knip, Secretlint, the dependency audit and the project's tests.
 fn analyzers(type_check: bool) -> Vec<Job> {
+    // `start` installs dependencies into the workspace, even in projects without a .gitignore.
     let mut args = vec!["--threads", "1", "--format", "json"];
+    args.extend(["--ignore-pattern", "**/node_modules/**"]);
     if type_check {
         args.extend(["--type-aware", "--type-check"]);
     }
     args.push(".");
-    vec![job("oxlint", args), job("sqa-jscpd", vec!["."])]
+    vec![
+        job("oxlint", args),
+        job("sqa-jscpd", vec!["."]),
+        job("sqa-knip", vec![]),
+        job(
+            "secretlint",
+            vec![
+                "--secretlintrc",
+                "/opt/sqa/secretlintrc.json",
+                "--format",
+                "json",
+                "**/*",
+            ],
+        ),
+        job("sqa-audit", vec![]),
+        job("sqa-test", vec![]),
+    ]
 }
 
 /// Start the lab, sync the project and install its dependencies, which persist in the volume.

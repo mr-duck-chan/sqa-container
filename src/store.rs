@@ -31,6 +31,30 @@ impl Capture {
     }
 }
 
+/// shadcn/ui copies its components into the project (`aliases.ui` in components.json).
+// shortcut: maps the alias prefix ("@/", "~/") to src/ or the root instead of reading tsconfig paths; read them if a layout is missed.
+fn vendored(project: &Path) -> Vec<String> {
+    let config: Value = match fs::read(project.join("components.json")) {
+        Ok(raw) => serde_json::from_slice(&raw).unwrap_or_default(),
+        Err(_) => return Vec::new(),
+    };
+    let aliases = &config["aliases"];
+    let ui = match (aliases["ui"].as_str(), aliases["components"].as_str()) {
+        (Some(ui), _) => ui.to_owned(),
+        (None, Some(components)) => format!("{components}/ui"),
+        _ => return Vec::new(),
+    };
+    let dir = match ui.split_once('/') {
+        Some((prefix, rest)) if prefix == "@" || prefix == "~" => rest,
+        _ => &ui,
+    };
+    [format!("src/{dir}/"), format!("{dir}/")]
+        .into_iter()
+        .find(|d| project.join(d).is_dir())
+        .into_iter()
+        .collect()
+}
+
 pub(crate) fn state_dir() -> Result<PathBuf> {
     let state = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -48,11 +72,14 @@ pub(crate) fn state_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-pub struct ResultStore(pub(crate) Connection);
+/// The connection, and the project folders whose findings are dropped because the code is vendored.
+pub struct ResultStore(pub(crate) Connection, pub(crate) Vec<String>);
 
 impl ResultStore {
     pub fn open(project: &Path) -> Result<Self> {
-        Self::for_name(&DockerManager::project_name(project)?)
+        let mut store = Self::for_name(&DockerManager::project_name(project)?)?;
+        store.1 = vendored(project);
+        Ok(store)
     }
 
     pub(crate) fn for_name(name: &str) -> Result<Self> {
@@ -77,7 +104,7 @@ impl ResultStore {
             severity TEXT NOT NULL, rule TEXT, message TEXT NOT NULL
         )",
         )?;
-        Ok(Self(db))
+        Ok(Self(db, Vec::new()))
     }
 
     pub(crate) fn save(
@@ -207,6 +234,25 @@ mod tests {
         assert!(db.get(22).is_err());
         drop(db);
         fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn finds_the_shadcn_ui_folder() -> Result<()> {
+        let root = env::temp_dir().join(format!("sqa-vendored-{}", std::process::id()));
+        fs::create_dir_all(root.join("src/components/ui"))?;
+        assert!(vendored(&root).is_empty());
+        fs::write(
+            root.join("components.json"),
+            r#"{"aliases":{"components":"@/components"}}"#,
+        )?;
+        assert_eq!(vendored(&root), ["src/components/ui/"]);
+        fs::write(
+            root.join("components.json"),
+            r#"{"aliases":{"ui":"@workspace/ui/components"}}"#,
+        )?;
+        assert!(vendored(&root).is_empty());
+        fs::remove_dir_all(&root)?;
         Ok(())
     }
 }

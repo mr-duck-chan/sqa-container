@@ -63,6 +63,10 @@ suele ser datos o configuración, y los archivos de pruebas (`*.test.*`, `*.spec
 legible. Para la salida normal de consola, usa
 `run -- jscpd .`.
 
+Si el proyecto usa shadcn/ui, `check` descarta los hallazgos de la carpeta de sus
+componentes (`aliases.ui` de `components.json`, o `aliases.components` + `/ui`),
+salvo los de Secretlint. El alias `@/` o `~/` se busca en `src/` y luego en la raíz.
+
 | Analizador | Hallazgos |
 | --- | --- |
 | `knip` | Un aviso por archivo, export o dependencia sin usar; la regla es el tipo de problema. Usa la configuración de Knip del proyecto si existe. |

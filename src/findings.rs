@@ -402,7 +402,7 @@ impl ResultStore {
         stdout: &[u8],
     ) -> Result<Value> {
         let analyzer = analyzer(program)?;
-        let (rows, files) = match analyzer {
+        let (mut rows, files) = match analyzer {
             "oxlint" => oxlint(code, stdout)?,
             "jscpd" => jscpd(code, stdout)?,
             "knip" => knip(code, stdout)?,
@@ -411,6 +411,10 @@ impl ResultStore {
             "test" => tests(code, stdout)?,
             _ => own(program, code, stdout)?,
         };
+        // A leaked secret matters wherever it sits.
+        if analyzer != "secretlint" {
+            rows.retain(|row| !self.1.iter().any(|dir| row.0.starts_with(dir.as_str())));
+        }
         let tx = self.0.transaction()?;
         if tx.execute(
             "UPDATE analyses SET published=?1 WHERE analyzer=?2
@@ -661,6 +665,27 @@ mod tests {
         assert!(
             db.publish("sqa-deps", db.begin("sqa-deps")?, 1, deps)
                 .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn drops_findings_in_vendored_folders_except_secrets() -> Result<()> {
+        let mut db = ResultStore::connect(Path::new(":memory:"))?;
+        db.1 = vec!["src/components/ui/".into()];
+        let rsc = br#"{"files":2,"findings":[
+            {"file":"src/components/ui/tabs.tsx","line":1,"column":2,"severity":"warning","rule":"x","message":"x"},
+            {"file":"src/app.tsx","line":1,"column":2,"severity":"warning","rule":"x","message":"x"}]}"#;
+        assert_eq!(
+            db.publish("sqa-rsc", db.begin("sqa-rsc")?, 0, rsc)?["total"],
+            1
+        );
+        let secrets =
+            br#"[{"filePath":"/workspace/live/src/components/ui/key.ts","messages":[{"message":"m",
+            "ruleId":"r","severity":"error","loc":{"start":{"line":1,"column":0}}}]}]"#;
+        assert_eq!(
+            db.publish("secretlint", db.begin("secretlint")?, 1, secrets)?["total"],
+            1
         );
         Ok(())
     }

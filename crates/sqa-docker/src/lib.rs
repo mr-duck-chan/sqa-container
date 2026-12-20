@@ -37,6 +37,14 @@ const BUILD_FILES: &[(&str, &[u8])] = &[
         "tools/bin/sqa-deps.cjs",
         include_bytes!("../../../tools/bin/sqa-deps.cjs"),
     ),
+    (
+        "tools/bin/sqa-rsc.cjs",
+        include_bytes!("../../../tools/bin/sqa-rsc.cjs"),
+    ),
+    (
+        "tools/bin/sqa-load.cjs",
+        include_bytes!("../../../tools/bin/sqa-load.cjs"),
+    ),
 ];
 const OWNER: &str = "sqa.project";
 const RUNTIME: &str = "youki";

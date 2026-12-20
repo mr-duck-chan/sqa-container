@@ -1,5 +1,5 @@
 {
-  "plugins": ["unicorn", "typescript", "oxc"],
+  "plugins": ["unicorn", "typescript", "oxc", "react", "react-perf"],
   "categories": {
     "correctness": "warn",
     "perf": "warn"

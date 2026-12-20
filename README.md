@@ -36,7 +36,8 @@ laboratorio creado antes de esta función. Si cambias las dependencias, repite
 Usa `check` para iniciar o reutilizar el laboratorio, sincronizar el proyecto y
 ejecutar, en orden, Oxlint, jscpd (código duplicado), Knip (archivos, exports y
 dependencias sin usar), Secretlint (secretos en el código), la auditoría de
-dependencias de Bun y el script `test` del proyecto. Añade `--watch` para
+dependencias de Bun, el script `test` del proyecto, el peso de las dependencias,
+los límites de React Server Components y una prueba de carga. Añade `--watch` para
 repetir el análisis al editar.
 Con el directorio omitido se usa el actual.
 
@@ -66,10 +67,12 @@ suele ser datos o configuración. Para la salida normal de consola, usa
 | `secretlint` | Un error por secreto, con la regla de `preset-recommend` que lo detectó. El mensaje oculta el secreto. Omite los archivos de pruebas (`*.test.*`, `*.spec.*`, `test/`, `tests/`, `__tests__/`), además de lo que indique el `.secretlintignore` del proyecto. `.env` nunca se sincroniza. |
 | `audit` | Una entrada en `package.json` por aviso de seguridad; `high` y `critical` son errores. Copia el `package.json` y el lockfile del proyecto a un directorio temporal, genera allí un `bun.lock` y ejecuta `bun audit`. Necesita red. No admite workspaces. |
 | `deps` | Avisos en `package.json` para cada dependencia de producción que ocupa más de 10 MB en `node_modules` y para cada paquete listado en `dependencies` o `devDependencies` que está instalado en varias versiones. |
+| `rsc` | En cada archivo con `"use client"`: un error por importar `server-only` o un módulo de Node (`fs`, `node:path`...), un aviso por importar un paquete de más de 10 MB y un aviso si no usa hooks, eventos (`on*=`), APIs del navegador ni `createContext`, ni reexporta otro módulo. Busca con expresiones regulares, no con un parser. Omite `node_modules`, `dist`, `build`, `out`, `coverage` y las carpetas ocultas. |
+| `load` | Si el proyecto define el script `start`, lo ejecuta con `PORT=3000` y `NODE_ENV=production`, espera hasta 60 s a que escuche y lanza autocannon contra `GET /` durante 10 s con 10 conexiones. Imprime req/s y p99 en la terminal. Avisa si no arranca (por ejemplo, falta `bun run build`), si el puerto ya está ocupado, si hay errores o respuestas fuera de 2xx, o si sirve menos de 100 req/s. El servidor y autocannon comparten la CPU del laboratorio, así que la cifra sirve para comparar entre ejecuciones, no como capacidad real. |
 | `test` | Ejecuta `bun run test` si el proyecto define el script (salvo el `no test specified` de `npm init`). Su salida va a la terminal; si falla, publica un error en `package.json`. |
 
 Cada analizador imprime una línea de resumen JSON con su nombre, generación,
-archivos analizados (`null` en Knip, la auditoría y las pruebas), errores y
+archivos analizados (`null` en Knip, la auditoría, las pruebas, `deps` y `load`), errores y
 advertencias. `check` termina con 1 si algún analizador publica errores o
 falla, y con 0 si solo hay advertencias.
 
@@ -102,10 +105,12 @@ actualizan `findings`.
 
 | Archivo | Función |
 | --- | --- |
-| [tools/package.json](tools/package.json) | Fija las versiones de Oxlint, jscpd, tsrs, Knip y Secretlint con su `preset-recommend`. |
+| [tools/package.json](tools/package.json) | Fija las versiones de Oxlint, jscpd, tsrs, Knip, autocannon y Secretlint con su `preset-recommend`. |
 | [tools/bun.lock](tools/bun.lock) | Fija las dependencias que instala Bun con `--frozen-lockfile`. |
-| [tools/oxlint/.oxlintrc.json](tools/oxlint/.oxlintrc.json) | Activa `correctness` y `perf` como advertencia con los plugins Unicorn, TypeScript y OXC. |
+| [tools/oxlint/.oxlintrc.json](tools/oxlint/.oxlintrc.json) | Activa `correctness` y `perf` como advertencia con los plugins Unicorn, TypeScript, OXC, React y React Perf (props con objetos, arrays, funciones o JSX nuevos en cada render). |
 | [tools/bin/sqa-deps.cjs](tools/bin/sqa-deps.cjs) | Script del analizador `deps`. |
+| [tools/bin/sqa-rsc.cjs](tools/bin/sqa-rsc.cjs) | Script del analizador `rsc`. |
+| [tools/bin/sqa-load.cjs](tools/bin/sqa-load.cjs) | Script del analizador `load`. |
 
 El [Dockerfile](crates/sqa-docker/Dockerfile) fija la versión de Bun e instala
 las herramientas en `/opt/sqa`. Copia las reglas de SQA a `/.oxlintrc.json`,

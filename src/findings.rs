@@ -99,7 +99,7 @@ struct Advisory {
     vulnerable_versions: String,
 }
 
-/// Report printed by SQA's own scripts in the image (sqa-deps).
+/// Report printed by SQA's own scripts in the image (sqa-deps, sqa-rsc, sqa-load).
 #[derive(Deserialize)]
 struct Own {
     files: Option<usize>,
@@ -141,6 +141,8 @@ fn analyzer(program: &str) -> Result<&'static str> {
         "sqa-audit" => Ok("audit"),
         "sqa-test" => Ok("test"),
         "sqa-deps" => Ok("deps"),
+        "sqa-rsc" => Ok("rsc"),
+        "sqa-load" => Ok("load"),
         _ => Err(format!("{program} no publica hallazgos").into()),
     }
 }

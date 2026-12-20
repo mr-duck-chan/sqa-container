@@ -3,6 +3,7 @@
   "private": true,
   "dependencies": {
     "@secretlint/secretlint-rule-preset-recommend": "13.1.0",
+    "autocannon": "9.0.0",
     "jscpd": "5.4.4",
     "knip": "6.57.0",
     "oxlint": "1.98.0",

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Run the project's `build` script. Its output goes to stderr; stdout only carries our JSON.
 const fs = require('node:fs');
+const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const findings = [];
@@ -16,7 +17,7 @@ function oomKills() {
     }
 }
 
-if (fs.existsSync('package.json') && JSON.parse(fs.readFileSync('package.json', 'utf8')).scripts?.build) {
+if (fs.existsSync('package.json') && require(path.resolve('package.json')).scripts?.build) {
     const before = oomKills();
     const { status, signal, error } = spawnSync('bun', ['run', 'build'], {
         stdio: ['ignore', process.stderr, process.stderr],

@@ -384,6 +384,12 @@ test('build: reports failures, telling the lack of memory apart', async t => {
     }
 });
 
+test('build: reads a package.json with a byte order mark', async t => {
+    const root = project(t, { 'package.json': '\ufeff{"scripts":{"build":"x"}}' });
+    assert.deepEqual(await report('sqa-build.cjs', root, { env: fakeBun(root, 'exit 0') }), { files: null, findings: [] });
+    assert.equal(fs.readFileSync(path.join(root, 'bun-args'), 'utf8'), 'run build\n');
+});
+
 test('build: a broken package.json fails the analyzer instead of passing', async t => {
     const { code, stdout } = await run('sqa-build.cjs', project(t, { 'package.json': '{' }));
     assert.notEqual(code, 0);

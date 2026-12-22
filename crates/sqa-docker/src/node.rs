@@ -17,9 +17,12 @@ impl NodeImage {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 other => other?,
             };
+            // Some editors add a byte order mark.
+            let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
             let parse = |spec: &str| Self::parse(spec).map_err(|e| format!("{file}: {e}").into());
             if file == "package.json" {
-                let package: Value = serde_json::from_str(&raw)?;
+                let package: Value =
+                    serde_json::from_str(raw).map_err(|e| format!("{file}: {e}"))?;
                 if let Some(node) = package.pointer("/engines/node") {
                     return parse(node.as_str().ok_or("engines.node debe ser texto")?);
                 }
@@ -192,13 +195,13 @@ mod tests {
     #[case::malformed(&[("package.json", "{")], "EOF")]
     #[case::unsupported(&[("package.json", r#"{"engines":{"node":"^18"}}"#)], "Node ^18 no soportado")]
     #[case::unknown_name(&[(".nvmrc", "lts/unknown")], ".nvmrc: ")]
+    #[case::malformed_names_the_file(&[("package.json", "{")], "package.json: ")]
     fn refuses(#[case] files: &[(&str, &str)], #[case] expected: &str, #[context] ctx: Context) {
         let error = detect(ctx.description.unwrap(), files).unwrap_err();
         assert!(error.contains(expected), "{error}");
     }
 
     #[test]
-    #[ignore = "bug: sqa-container-3og"]
     fn reads_a_package_with_a_byte_order_mark() {
         let package = "\u{feff}{\"engines\":{\"node\":\"22\"}}";
         assert_eq!(

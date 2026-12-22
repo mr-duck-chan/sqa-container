@@ -2,6 +2,7 @@
 // Start the project with `bun run start` on PORT=3000 and load-test GET / with autocannon.
 const fs = require('node:fs');
 const net = require('node:net');
+const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 // shortcut: fixed port, route, duration and floor; read them from package.json if projects need others.
@@ -26,7 +27,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function main() {
     if (!fs.existsSync('package.json')) return done();
-    if (!JSON.parse(fs.readFileSync('package.json', 'utf8')).scripts?.start) return done();
+    if (!require(path.resolve('package.json')).scripts?.start) return done();
     // Something else on the port would be measured instead of the project.
     if (await listening()) {
         warn('load-port-busy', `el puerto ${PORT} ya está en uso; no se midió el rendimiento`);

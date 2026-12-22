@@ -99,7 +99,7 @@ struct Advisory {
     vulnerable_versions: String,
 }
 
-/// Report printed by SQA's own scripts in the image (sqa-deps, sqa-rsc, sqa-load).
+/// Report printed by SQA's own scripts in the image (sqa-deps, sqa-rsc, sqa-build, sqa-load).
 #[derive(Deserialize)]
 struct Own {
     files: Option<usize>,
@@ -133,7 +133,7 @@ type Row = (
 );
 
 /// Program run in the lab and the name its findings are published under.
-pub const ANALYZERS: [(&str, &str); 9] = [
+pub const ANALYZERS: [(&str, &str); 10] = [
     ("oxlint", "oxlint"),
     ("sqa-jscpd", "jscpd"),
     ("sqa-knip", "knip"),
@@ -142,6 +142,7 @@ pub const ANALYZERS: [(&str, &str); 9] = [
     ("sqa-test", "test"),
     ("sqa-deps", "deps"),
     ("sqa-rsc", "rsc"),
+    ("sqa-build", "build"),
     ("sqa-load", "load"),
 ];
 

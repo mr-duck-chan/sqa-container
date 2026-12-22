@@ -33,12 +33,13 @@ fn print(output: Output<'_>) -> io::Result<()> {
     }
 }
 
+/// Also returns whether the job failed, counting the errors its baseline accepts.
 async fn run_one(
     executor: &mut Executor<'_>,
     job: Job,
     store: Option<&mut ResultStore>,
     emit: &dyn Fn(Output<'_>) -> io::Result<()>,
-) -> Result<(Job, Result<u8>)> {
+) -> Result<(Job, Result<u8>, bool)> {
     let scan = match store {
         Some(db) => Some((db.begin(&job.program)?, db)),
         None => None,
@@ -53,19 +54,23 @@ async fn run_one(
         })
         .await;
     let (job, outcome) = results.pop().ok_or("trabajo sin resultado")?;
+    let mut failed = true;
     let outcome = outcome.and_then(|code| {
         if let Some((generation, db)) = scan {
             let summary = db.publish(&job.program, generation, code, &report.into_inner())?;
             emit(Output::Stdout(format!("{summary}\n").as_bytes()))?;
+            failed = summary["errors"] != 0;
             // Tools disagree on exit codes (Knip and audit exit 1 on warnings); new errors decide.
             return Ok(u8::from(summary["new_errors"] != 0));
         }
+        failed = code != 0;
         Ok(code)
     });
-    Ok((job, outcome))
+    Ok((job, outcome, failed))
 }
 
-/// Run jobs in order; one failing does not skip the rest. Returns the highest exit code.
+/// Run jobs in order; one failing does not skip the rest, except the load test after a failed
+/// build, which would measure an old one. Returns the highest exit code.
 async fn run_all(
     executor: &mut Executor<'_>,
     jobs: Vec<Job>,
@@ -73,8 +78,17 @@ async fn run_all(
     emit: &dyn Fn(Output<'_>) -> io::Result<()>,
 ) -> Result<(Vec<Job>, Result<u8>)> {
     let (mut done, mut code) = (Vec::new(), Ok(0));
+    let mut build_failed = false;
     for job in jobs {
-        let (job, outcome) = run_one(executor, job, store.as_deref_mut(), emit).await?;
+        if build_failed && job.program == "sqa-load" {
+            emit(Output::Stderr(
+                "SQA: load omitido porque falló el build\n".as_bytes(),
+            ))?;
+            done.push(job);
+            continue;
+        }
+        let (job, outcome, failed) = run_one(executor, job, store.as_deref_mut(), emit).await?;
+        build_failed |= failed && job.program == "sqa-build";
         done.push(job);
         code = match (code, outcome) {
             (Ok(a), Ok(b)) => Ok(a.max(b)),
@@ -94,7 +108,7 @@ fn job(program: &str, args: Vec<&str>) -> Job {
 }
 
 /// Oxlint, jscpd, Knip, Secretlint, the dependency audit, the tests, dependency weight,
-/// RSC boundaries and, last because it is slowest, a load test of the start script.
+/// RSC boundaries, the build and, last because it serves that build, a load test of `start`.
 fn analyzers(type_check: bool) -> Vec<Job> {
     // `start` installs dependencies into the workspace, even in projects without a .gitignore.
     let mut args = vec!["--threads", "1", "--format", "json"];
@@ -124,12 +138,13 @@ fn analyzers(type_check: bool) -> Vec<Job> {
         job("sqa-test", vec![]),
         job("sqa-deps", vec![]),
         job("sqa-rsc", vec![]),
+        job("sqa-build", vec![]),
         job("sqa-load", vec![]),
     ]
 }
 
 /// Too slow, or unrelated to the edited code, to repeat on every save.
-const NOT_WATCHED: [&str; 4] = ["audit", "test", "deps", "load"];
+const NOT_WATCHED: [&str; 5] = ["audit", "test", "deps", "build", "load"];
 
 /// `only` wins over the reduced set that `watch` runs by default.
 fn select(mut jobs: Vec<Job>, watch: bool, only: &[String], skip: &[String]) -> Vec<Job> {
@@ -245,7 +260,7 @@ async fn main() -> Result<ExitCode> {
             let (path, job) = exec.into_parts();
             let manager = DockerManager::connect(&path).await?;
             let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
-            let (_, code) = run_one(&mut executor, job, None, &print).await?;
+            let (_, code, _) = run_one(&mut executor, job, None, &print).await?;
             return Ok(ExitCode::from(code?));
         }
         Cli::Start(project) => {
@@ -293,7 +308,7 @@ mod tests {
                 .map(|job| analyzer(&job.program).unwrap())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(false, &[], &[]).len(), 9);
+        assert_eq!(names(false, &[], &[]).len(), 10);
         assert_eq!(
             names(true, &[], &["knip"]),
             ["oxlint", "jscpd", "secretlint", "rsc"]

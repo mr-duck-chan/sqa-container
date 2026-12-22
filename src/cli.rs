@@ -22,7 +22,7 @@ pub enum Cli {
     Check {
         #[command(flatten)]
         project: Project,
-        /// Repite el análisis al cambiar el código, sin audit, test, deps ni load.
+        /// Repite el análisis al cambiar el código, sin audit, test, deps, build ni load.
         #[arg(long)]
         watch: bool,
         /// Activa las reglas con tipos y los diagnósticos de TypeScript con tsrs.

@@ -10,7 +10,7 @@ use bollard::{
     errors::Error,
     models::{
         ContainerCreateBody, ContainerInspectResponse, ContainerStatsResponse, HostConfig,
-        ImageInspect,
+        ImageInspect, ResourcesUlimits,
     },
     query_parameters::{
         BuildImageOptionsBuilder, CreateContainerOptionsBuilder, InspectImageOptions,
@@ -40,6 +40,10 @@ const BUILD_FILES: &[(&str, &[u8])] = &[
     (
         "tools/bin/sqa-rsc.cjs",
         include_bytes!("../../../tools/bin/sqa-rsc.cjs"),
+    ),
+    (
+        "tools/bin/sqa-build.cjs",
+        include_bytes!("../../../tools/bin/sqa-build.cjs"),
     ),
     (
         "tools/bin/sqa-load.cjs",
@@ -356,6 +360,12 @@ fn laboratory(name: &str, image: String) -> ContainerCreateBody {
             nano_cpus: Some(1_000_000_000),
             memory: Some(2 * 1024 * 1024 * 1024),
             init: Some(true),
+            // A crashed Node leaves a core of over 1 GB in the project, and Secretlint dies reading it.
+            ulimits: Some(vec![ResourcesUlimits {
+                name: Some("core".into()),
+                soft: Some(0),
+                hard: Some(0),
+            }]),
             ..Default::default()
         }),
         ..Default::default()

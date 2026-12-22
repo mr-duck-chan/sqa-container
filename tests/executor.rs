@@ -187,6 +187,7 @@ async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<
     codes.sort();
     assert_eq!(codes, [0, 5]);
     check_findings(&root)?;
+    check_build(&root)?;
     fs::write(root.join(".nvmrc"), "18")?;
     assert!(
         manager
@@ -203,6 +204,54 @@ async fn check_jobs(manager: DockerManager, root: std::path::PathBuf) -> Result<
     let failed = history(&root, &[]);
     assert!(failed[0]["exit_code"].is_null());
     assert!(failed[0]["error"].as_str().unwrap().contains("detenido"));
+    Ok(())
+}
+
+/// A failed build is an error and leaves the load test, which would serve an old build, out.
+fn check_build(root: &Path) -> Result<()> {
+    let check = |build: &str| -> Result<(Option<i32>, String)> {
+        let scripts = serde_json::json!({"build": build, "start": "exit 1"});
+        fs::write(
+            root.join("package.json"),
+            serde_json::json!({"scripts": scripts}).to_string(),
+        )?;
+        let output = cli(root)
+            .args(["check", "--only", "build,load"])
+            .arg(root)
+            .output()?;
+        Ok((output.status.code(), String::from_utf8(output.stdout)?))
+    };
+    let (code, stdout) = check("exit 3")?;
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(
+        stdout.contains(r#""analyzer":"build","errors":1"#),
+        "{stdout}"
+    );
+    assert!(!stdout.contains(r#""analyzer":"load""#), "{stdout}");
+    // An accepted build error passes the check, but there is still nothing new to measure.
+    assert!(cli(root).arg("baseline").arg(root).status()?.success());
+    let (code, stdout) = check("exit 4")?;
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(!stdout.contains(r#""analyzer":"load""#), "{stdout}");
+    // Bundlers that fill Node's heap abort; no core dump may stay in the project.
+    let (code, _) = check(r#"node --max-old-space-size=40 -e "for(a=[];;)a.push([1,2,3])""#)?;
+    assert_eq!(code, Some(1));
+    let found = cli(root).arg("findings").arg(root).output()?;
+    let found = String::from_utf8(found.stdout)?;
+    assert!(found.contains("build-out-of-memory"), "{found}");
+    assert!(run(root, &["test", "!", "-e", "core"]).status.success());
+    let (code, stdout) = check("true")?;
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(stdout.contains(r#""analyzer":"load""#), "{stdout}");
+    fs::remove_file(root.join("package.json"))?;
+    // Build output stays in the lab; jscpd must not report its copies.
+    let script = "mkdir -p .next/x dist && yes 'debugger;' | head -300 > .next/x/a.ts \
+        && cp .next/x/a.ts dist/a.ts && sqa-jscpd . && rm -r .next dist";
+    let clones = run(root, &["sh", "-c", script]);
+    assert!(clones.status.success(), "{clones:?}");
+    let report = String::from_utf8(clones.stdout)?;
+    assert!(report.contains("\"duplicates\""), "{report}");
+    assert!(!report.contains("a.ts"), "{report}");
     Ok(())
 }
 
@@ -237,10 +286,11 @@ fn check_findings(root: &Path) -> Result<()> {
         (&"jscpd".into(), &2.into())
     );
     let runs = history(root, &[]);
-    // Newest first: load, rsc, deps, tests, audit, Secretlint, Knip, jscpd, then Oxlint's large report.
+    // Newest first: load, build, rsc, deps, tests, audit, Secretlint, Knip, jscpd, then Oxlint's large report.
     assert_eq!(runs[0]["program"], "sqa-load");
-    assert_eq!(runs[7]["program"], "sqa-jscpd");
-    assert_eq!(runs[8]["truncated"], true);
+    assert_eq!(runs[1]["program"], "sqa-build");
+    assert_eq!(runs[8]["program"], "sqa-jscpd");
+    assert_eq!(runs[9]["truncated"], true);
     assert_eq!(findings(&["--severity", "error"])[0]["file"], "broken.ts");
     let warnings = findings(&["--file", "example.ts", "--severity", "warning"]);
     assert_eq!(warnings.as_array().unwrap().len(), 302);

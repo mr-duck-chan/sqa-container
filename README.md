@@ -37,7 +37,7 @@ Usa `check` para iniciar o reutilizar el laboratorio, sincronizar el proyecto y
 ejecutar, en orden, Oxlint, jscpd (código duplicado), Knip (archivos, exports y
 dependencias sin usar), Secretlint (secretos en el código), la auditoría de
 dependencias de Bun, el script `test` del proyecto, el peso de las dependencias,
-los límites de React Server Components y una prueba de carga. Añade `--watch` para
+los límites de React Server Components, el build y una prueba de carga. Añade `--watch` para
 repetir el análisis al editar.
 Con el directorio omitido se usa el actual.
 
@@ -51,8 +51,8 @@ cargo run -- check /ruta/al/proyecto --skip load,test
 ```
 
 `--only` y `--skip` aceptan los nombres de la tabla de abajo, además de `oxlint` y
-`jscpd`, y no se combinan entre sí. Con `--watch` se omiten `audit`, `test`, `deps`
-y `load`, que son lentos o no dependen del código editado; sus hallazgos anteriores
+`jscpd`, y no se combinan entre sí. Con `--watch` se omiten `audit`, `test`, `deps`,
+`build` y `load`, que son lentos o no dependen del código editado; sus hallazgos anteriores
 se conservan. Para repetir alguno al guardar, nómbralo con `--only`.
 
 Por defecto, `check` ejecuta el análisis rápido. Con `--type-check`, Oxlint
@@ -64,7 +64,8 @@ dependencias se instalan en el laboratorio con `start` (ver abajo).
 jscpd publica cada clon como dos advertencias, una en cada copia, con la regla
 `exact` (u otro tipo de clon) y la ubicación de la otra copia en el mensaje.
 El laboratorio incluye `sqa-jscpd`, que ejecuta jscpd e imprime su informe
-JSON. Omite `node_modules` y los archivos JSON, SQL y YAML, cuya repetición
+JSON. Omite `node_modules`, `dist`, `build`, `out`, `coverage`, las carpetas ocultas
+(como `.next`) y los archivos JSON, SQL y YAML, cuya repetición
 suele ser datos o configuración, y los archivos de pruebas (`*.test.*`, `*.spec.*`,
 `test/`, `tests/`, `__tests__/`), donde repetir la preparación mantiene cada prueba
 legible. Para la salida normal de consola, usa
@@ -81,11 +82,12 @@ salvo los de Secretlint. El alias `@/` o `~/` se busca en `src/` y luego en la r
 | `audit` | Una entrada en `package.json` por aviso de seguridad; `high` y `critical` son errores. Copia el `package.json` y el lockfile del proyecto a un directorio temporal, genera allí un `bun.lock` y ejecuta `bun audit`. Necesita red. No admite workspaces. |
 | `deps` | Avisos en `package.json` para cada dependencia de producción que ocupa más de 10 MB en `node_modules` y para cada paquete listado en `dependencies` o `devDependencies` que está instalado en varias versiones. |
 | `rsc` | En cada archivo con `"use client"`: un error por importar `server-only` o un módulo de Node (`fs`, `node:path`...), un aviso por importar un paquete de más de 10 MB y un aviso si no usa hooks, eventos (`on*=`), APIs del navegador ni `createContext`, ni reexporta otro módulo. Busca con expresiones regulares, no con un parser. Omite `node_modules`, `dist`, `build`, `out`, `coverage` y las carpetas ocultas. |
-| `load` | Si el proyecto define el script `start`, lo ejecuta con `PORT=3000` y `NODE_ENV=production`, espera hasta 60 s a que escuche y lanza autocannon contra `GET /` durante 10 s con 10 conexiones. Imprime req/s y p99 en la terminal. Avisa si no arranca (por ejemplo, falta `bun run build`), si el puerto ya está ocupado, si hay errores o respuestas fuera de 2xx, o si sirve menos de 100 req/s. El servidor y autocannon comparten la CPU del laboratorio, así que la cifra sirve para comparar entre ejecuciones, no como capacidad real. |
+| `build` | Ejecuta `bun run build` si el proyecto define el script. Su salida va a la terminal. Si falla, publica un error en `package.json`, que distingue la falta de memoria (el laboratorio tiene 2 GiB). `.env` no se sincroniza: si el build necesita sus variables, usa `--skip build`. Lo que genera queda solo en el laboratorio. |
+| `load` | Si el proyecto define el script `start`, lo ejecuta con `PORT=3000` y `NODE_ENV=production`, espera hasta 60 s a que escuche y lanza autocannon contra `GET /` durante 10 s con 10 conexiones. Imprime req/s y p99 en la terminal. No se ejecuta si `build` falló en el mismo `check`, y conserva sus hallazgos anteriores. Con `--skip build` o `--only load` mide la última compilación, que puede ser antigua. Avisa si no arranca (por ejemplo, falta compilar), si el puerto ya está ocupado, si hay errores o respuestas fuera de 2xx, o si sirve menos de 100 req/s. El servidor y autocannon comparten la CPU del laboratorio, así que la cifra sirve para comparar entre ejecuciones, no como capacidad real. |
 | `test` | Ejecuta `bun run test` si el proyecto define el script (salvo el `no test specified` de `npm init`). Su salida va a la terminal; si falla, publica un error en `package.json`. |
 
 Cada analizador imprime una línea de resumen JSON con su nombre, generación,
-archivos analizados (`null` en Knip, la auditoría, las pruebas, `deps` y `load`), errores y
+archivos analizados (`null` en Knip, la auditoría, las pruebas, `deps`, `build` y `load`), errores y
 advertencias. `check` termina con 1 si algún analizador publica errores nuevos
 (`new_errors`) o falla, y con 0 en otro caso. Sin línea base, todos los errores son nuevos.
 
@@ -143,6 +145,7 @@ actualizan `findings`.
 | [tools/oxlint/.oxlintrc.json](tools/oxlint/.oxlintrc.json) | Activa `correctness` y `perf` como advertencia con los plugins Unicorn, TypeScript, OXC, React y React Perf (props con objetos, arrays, funciones o JSX nuevos en cada render). |
 | [tools/bin/sqa-deps.cjs](tools/bin/sqa-deps.cjs) | Script del analizador `deps`. |
 | [tools/bin/sqa-rsc.cjs](tools/bin/sqa-rsc.cjs) | Script del analizador `rsc`. |
+| [tools/bin/sqa-build.cjs](tools/bin/sqa-build.cjs) | Script del analizador `build`. |
 | [tools/bin/sqa-load.cjs](tools/bin/sqa-load.cjs) | Script del analizador `load`. |
 
 El [Dockerfile](crates/sqa-docker/Dockerfile) fija la versión de Bun e instala

@@ -180,9 +180,29 @@ impl Baseline {
         rule: Option<&str>,
         message: &str,
     ) -> [String; 5] {
+        // Line ranges and measurements change between runs; names must match in full.
         let message = match analyzer {
             "oxlint" | "knip" | "secretlint" | "audit" => message.to_owned(),
-            // These messages carry line ranges or measurements that change between runs.
+            // "12 líneas duplicadas en a.ts:1-12"
+            "jscpd" => {
+                let clone = message.trim_start_matches(|c: char| c.is_ascii_digit());
+                clone
+                    .rsplit_once(':')
+                    .map_or(clone, |(other, _)| other)
+                    .to_owned()
+            }
+            // "next ocupa 120.0 MB en node_modules", "react instalado en 2 versiones: 18.3.1, 19.2.0"
+            // The number of versions stays, so one more installed copy is new.
+            "deps" => message
+                .split_once(" ocupa ")
+                .or_else(|| message.split_once(": "))
+                .map_or(message, |(kept, _)| kept)
+                .to_owned(),
+            // "componente cliente importa three (30.1 MB en node_modules)"
+            "rsc" => message
+                .split_once(" (")
+                .map_or(message, |(import, _)| import)
+                .to_owned(),
             _ => message.replace(|c: char| c.is_ascii_digit(), ""),
         };
         [analyzer, file, severity, rule.unwrap_or_default(), &message].map(String::from)
@@ -859,6 +879,69 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn baseline_ignores_only_the_measurements_of_each_message() {
+        let key = |analyzer, message| Baseline::key(analyzer, "a.ts", "warning", None, message);
+        for (analyzer, accepted, now) in [
+            (
+                "jscpd",
+                "12 líneas duplicadas en b1.ts:1-12",
+                "9 líneas duplicadas en b1.ts:20-28",
+            ),
+            (
+                "deps",
+                "d3 ocupa 9.9 MB en node_modules",
+                "d3 ocupa 12.0 MB en node_modules",
+            ),
+            (
+                "deps",
+                "d3 instalado en 2 versiones: 6.0.0, 7.0.0",
+                "d3 instalado en 2 versiones: 7.1.0, 8.0.0-rc.1",
+            ),
+            (
+                "rsc",
+                "componente cliente importa d3 (10.1 MB en node_modules)",
+                "componente cliente importa d3 (9.0 MB en node_modules)",
+            ),
+            (
+                "load",
+                "GET / sirve 45 req/s (mínimo 100), p99 12 ms",
+                "GET / sirve 8 req/s (mínimo 100), p99 950 ms",
+            ),
+            (
+                "test",
+                "las pruebas terminaron con código 1",
+                "las pruebas terminaron con código 2",
+            ),
+        ] {
+            assert_eq!(key(analyzer, accepted), key(analyzer, now), "{accepted}");
+        }
+        for (analyzer, accepted, now) in [
+            (
+                "jscpd",
+                "12 líneas duplicadas en b1.ts:1-12",
+                "12 líneas duplicadas en b2.ts:1-12",
+            ),
+            (
+                "deps",
+                "d3 ocupa 12.0 MB en node_modules",
+                "d4 ocupa 12.0 MB en node_modules",
+            ),
+            (
+                "deps",
+                "d3 instalado en 2 versiones: 6.0.0, 7.0.0",
+                "d3 instalado en 3 versiones: 5.0.0, 6.0.0, 7.0.0",
+            ),
+            (
+                "rsc",
+                "componente cliente importa d3 (10.1 MB en node_modules)",
+                "componente cliente importa d4 (10.1 MB en node_modules)",
+            ),
+        ] {
+            assert_ne!(key(analyzer, accepted), key(analyzer, now), "{accepted}");
+        }
+    }
+
     fn memory() -> ResultStore {
         ResultStore::connect(Path::new(":memory:")).unwrap()
     }
@@ -1462,9 +1545,8 @@ mod tests {
         Ok(())
     }
 
-    /// Digits are dropped to ignore measurements, but here they are part of the name.
+    /// Measurements are ignored, but here the digits are part of the name.
     #[test]
-    #[ignore = "bug: sqa-container-lt5"]
     fn baseline_tells_apart_modules_that_differ_in_digits() -> Result<()> {
         let mut db = memory();
         let import = |module: &str| {
@@ -1482,7 +1564,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug: sqa-container-lt5"]
     fn baseline_tells_apart_clones_of_numbered_files() -> Result<()> {
         let mut db = memory();
         let clone = |other: &str| {

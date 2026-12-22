@@ -1,7 +1,11 @@
 #!/bin/sh
 # Run after cargo build, with Docker and youki available.
 set -eu
-project=$(mktemp -d)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+project="$tmp/project"
+export XDG_STATE_HOME="$tmp/state"
+mkdir "$project"
 sqa() { target/debug/sqa-container "$1" "$project"; }
 check_sync() {
     result=$(sqa sync)
@@ -22,7 +26,7 @@ if docker volume inspect "$name-data" >/dev/null 2>&1; then exit 1; fi
 sqa start
 id=$(docker inspect -f '{{.Id}}' "$name")
 test "$(docker inspect -f '{{index .Config.Labels "sqa.project"}}' "$id")" = "$name"
-trap 'docker rm -f "$id"; docker volume rm "$name-data"; rm -rf "$project"' EXIT
+trap 'docker rm -f "$id"; docker volume rm "$name-data"; rm -rf "$tmp"' EXIT
 
 # `start` already synced; only the files that are not excluded may be there.
 test "$(docker exec "$id" ls -A live | LC_ALL=C sort)" = "$(printf '.gitignore\n.nvmrc\na file')"

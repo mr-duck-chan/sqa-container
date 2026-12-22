@@ -12,8 +12,8 @@ const DIRECTIVE = /^(?:\s|\/\/[^\n]*\n|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*(['"])u
 const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"])([^'"\n]+)\1/g;
 // TypeScript erases these; a default import named `type` stays.
 const TYPE_IMPORT = /\b(?:import|export)\s+type\s*(?:\{[^}]*\}|\*(?:\s*as\s+[\w$]+)?|\s[\w$]+\s)\s*from\s*(['"])[^'"\n]+\1/g;
-// Hooks, event props, browser globals and context are what actually need the client.
-const CLIENT = /\buse[A-Z]\w*\s*\(|\son[A-Z]\w*=|\b(?:window|document|localStorage|sessionStorage|navigator)\b|\bcreateContext\b|^\s*export\s+(?:\*|\{[^}]*\})\s+from\b/m;
+// Hooks, event props, browser globals, context, class components and `ssr: false` are what actually need the client.
+const CLIENT = /\buse[A-Z]\w*(?:<|\s*\()|\son[A-Z]\w*=|\b(?:window|document|localStorage|sessionStorage|navigator)\b|\bcreateContext\b|\bclass\b[^{;]*\bextends\s+(?:React\.)?(?:Pure)?Component\b|\bssr\s*:\s*false\b|^\s*export\s+(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s+from\b/m;
 const builtins = new Set(builtinModules.flatMap(m => [m, `node:${m}`]));
 
 const findings = [];

@@ -244,6 +244,7 @@ test('rsc: any client feature justifies the directive', async t => {
     for (const code of [
         'const [a] = useState(0);',
         'const a = useMyStore ();',
+        'const ref = useRef<HTMLDivElement>(null);',
         '<button onClick={go} />',
         '<input\n  onChange={go} />',
         'window.x', 'document.title', 'localStorage.x', 'sessionStorage.x', 'navigator.language',
@@ -253,7 +254,7 @@ test('rsc: any client feature justifies the directive', async t => {
         'export {\n  Tabs,\n} from "./tabs";',
     ])
         assert.deepEqual((await client(t, code)).findings, [], code);
-    for (const code of ['export const A = () => <p>hi</p>;', 'const user = 1;', 'export { a };'])
+    for (const code of ['export const A = () => <p>hi</p>;', 'const user = 1;', 'export { a };', 'export function A<T extends Component>(p: T) {}'])
         assert.deepEqual(rules(await client(t, code)), ['unneeded-use-client'], code);
 });
 
@@ -288,10 +289,11 @@ test('rsc: type-only imports are erased and never reach the browser', async t =>
 
 for (const [name, code] of [
     ['error boundaries', 'export class B extends React.Component { static getDerivedStateFromError() { return {}; } }'],
+    ['class components', 'export class A<T> extends PureComponent<Props<T>> {}'],
     ['dynamic imports without SSR', 'export default dynamic(() => import("./map"), { ssr: false });'],
     ['namespace re-exports', 'export * as Tabs from "./tabs";'],
 ])
-    test(`rsc: ${name} need the directive`, { todo: 'bug: sqa-container-1zq' }, async t => {
+    test(`rsc: ${name} need the directive`, async t => {
         assert.deepEqual((await client(t, code)).findings, []);
     });
 

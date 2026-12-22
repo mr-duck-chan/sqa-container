@@ -32,6 +32,7 @@ fn manifest(root: &Path) -> Result<Vec<Entry>> {
     let walk = WalkBuilder::new(root)
         .hidden(false)
         .parents(false)
+        .ignore(false)
         .require_git(false)
         .filter_entry(|e| e.depth() == 0 || !excluded(Path::new(e.file_name())))
         .build();
@@ -274,7 +275,6 @@ mod tests {
 
     /// The README lists what sync leaves out: ripgrep's `.ignore` is not there.
     #[test]
-    #[ignore = "bug: sqa-container-3gf"]
     fn manifest_keeps_files_that_only_a_search_tool_ignores() -> Result<()> {
         let root = scratch("manifest-dot-ignore");
         let found = names(

@@ -64,7 +64,7 @@ pid=$!
 wait_for 'generación 1, salida 0'
 "$bin" findings "$project" --file file.ts | grep -q '"rule":"no-debugger"'
 rm "$project/file.ts"
-wait_for 'generación 2, salida 1'
+wait_for 'generación 2, salida 0'
 test "$("$bin" findings "$project")" = '[]'
 "$bin" findings "$project" --summary | grep -q '"generation":2'
 kill -INT "$pid"

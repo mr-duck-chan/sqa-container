@@ -208,9 +208,7 @@ test('a folder with generated files that becomes a file is a conflict found befo
     assert.deepEqual(ws.snapshot(), before);
 });
 
-test('deleting a file on the host that the lab turned into a folder does not block sync', {
-    todo: 'bug: sqa-container-7yk',
-}, async t => {
+test('deleting a file on the host that the lab turned into a folder does not block sync', async t => {
     const ws = workspace(t);
     await ws.sync({ a: '1', k: '0' });
     fs.rmSync(ws.live('a'));

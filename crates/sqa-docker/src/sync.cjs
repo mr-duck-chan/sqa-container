@@ -61,7 +61,8 @@ try {
     if (read(1)[0] !== 1) throw Error('Transferencia sin confirmar');
     for (const name of removed) {
         const path = target(name);
-        if (!fs.existsSync(path)) continue;
+        // The lab may have deleted it or put a folder there.
+        if (!statAt(path)?.isFile()) continue;
         fs.unlinkSync(path);
         for (let dir = dirname(path); dir !== 'live'; dir = dirname(dir)) {
             if (fs.readdirSync(dir).length) break;

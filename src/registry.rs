@@ -47,9 +47,14 @@ fn add(file: &Path, root: &Path) -> Result<()> {
     if list(file)?.iter().any(|known| known == root) {
         return Ok(());
     }
+    // Users edit this file, and many editors leave no final newline.
+    let separator = match fs::read(file) {
+        Ok(text) if !text.is_empty() && !text.ends_with(b"\n") => "\n",
+        _ => "",
+    };
     writeln!(
         OpenOptions::new().create(true).append(true).open(file)?,
-        "{line}"
+        "{separator}{line}"
     )?;
     Ok(())
 }
@@ -108,7 +113,6 @@ fn keeps_other_projects_and_ignores_blank_lines() {
 
 /// The README tells users to edit this file, and many editors leave no final newline.
 #[test]
-#[ignore = "bug: sqa-container-yt7"]
 fn adds_after_a_last_line_without_newline() {
     let file = std::env::temp_dir().join(format!("sqa-registry-newline-{}", std::process::id()));
     fs::write(&file, "/a").unwrap();

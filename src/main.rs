@@ -212,8 +212,26 @@ async fn check(
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<ExitCode> {
-    let manager = match Cli::parse() {
+async fn main() -> ExitCode {
+    run(Cli::parse()).await.unwrap_or_else(|error| {
+        // Docker's client keeps the reason, such as a refused connection, only in the source.
+        let mut message = error.to_string();
+        let mut source = error.source();
+        while let Some(cause) = source {
+            let text = cause.to_string();
+            if !message.contains(&text) {
+                message = format!("{message}: {text}");
+            }
+            source = cause.source();
+        }
+        // `eprintln!` would panic if the reader of stderr is gone too, as in `2>&1 | head`.
+        let _ = writeln!(io::stderr(), "Error: {message}");
+        ExitCode::FAILURE
+    })
+}
+
+async fn run(cli: Cli) -> Result<ExitCode> {
+    let manager = match cli {
         Cli::Findings {
             project,
             file,

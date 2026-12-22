@@ -309,6 +309,37 @@ fn commands_that_need_docker_fail_cleanly_without_it() {
 }
 
 #[test]
+fn a_stopped_docker_error_keeps_its_cause() {
+    let sandbox = Sandbox::new("refused");
+    let socket = sandbox.0.join("d.sock");
+    // Dropping the listener leaves the socket file behind, as a stopped Docker does.
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    let output = sandbox
+        .cmd()
+        .env("DOCKER_HOST", format!("unix://{}", socket.display()))
+        .arg("status")
+        .output()
+        .unwrap();
+    let error = failure(&output);
+    assert!(error.contains("(os error "), "{error}");
+    assert!(!error.contains("Os {"), "{error}");
+}
+
+#[test]
+fn an_error_without_a_stderr_reader_still_exits_with_1() {
+    let sandbox = Sandbox::new("stderr");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = sandbox
+        .cmd()
+        .args(["status", "../missing"])
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+}
+
+#[test]
 fn dashboard_requires_a_terminal() {
     let sandbox = Sandbox::new("dashboard");
     assert!(failure(&sandbox.run(&["dashboard"])).contains("terminal"));
@@ -386,7 +417,6 @@ fn a_reader_that_closes_early_does_not_cause_a_panic() {
 }
 
 #[test]
-#[ignore = "bug: sqa-container-5gu"]
 fn errors_name_the_missing_directory() {
     let sandbox = Sandbox::new("errors");
     // `register` already does.

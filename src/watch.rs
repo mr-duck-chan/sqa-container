@@ -51,7 +51,9 @@ pub async fn watch(
     mut jobs: Vec<Job>,
     mut store: Option<ResultStore>,
 ) -> Result<()> {
-    let project = project.canonicalize()?;
+    let project = project
+        .canonicalize()
+        .map_err(|error| format!("{error}: {}", project.display()))?;
     let manager = DockerManager::connect(&project).await?;
     let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
     let mut live = LiveSync::new(&manager);

@@ -113,7 +113,10 @@ pub struct DockerManager {
 
 impl DockerManager {
     fn project_identity(project: &Path) -> Result<(PathBuf, String)> {
-        let root = project.canonicalize()?;
+        // The reason goes first because the dashboard cuts this off in a narrow column.
+        let root = project
+            .canonicalize()
+            .map_err(|error| format!("{error}: {}", project.display()))?;
         if !root.is_dir() {
             return Err("se esperaba un directorio de proyecto".into());
         }

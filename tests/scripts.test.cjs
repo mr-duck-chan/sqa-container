@@ -189,6 +189,10 @@ test('rsc: reports server modules in every import form', async t => {
     for (const code of [
         'import "server-only";',
         'import fs from "fs";',
+        'import type from "fs";',
+        'import type, { join } from "path";',
+        'export type A = string;\nimport fs from "fs";',
+        'import type { Stats } from "fs";\nimport fs from "fs";',
         "import fs from 'node:fs';",
         'import * as path from "path";',
         'import {\n  readFile,\n} from "fs/promises";',
@@ -270,8 +274,15 @@ test('rsc: a file that starts with many block comments is read in time', async t
     assert.equal(signal, null, 'killed after 3 s');
 });
 
-test('rsc: type-only imports are erased and never reach the browser', { todo: 'bug: sqa-container-9in' }, async t => {
-    for (const code of ['import type { Stats } from "node:fs";', 'export type { Stats } from "node:fs";'])
+test('rsc: type-only imports are erased and never reach the browser', async t => {
+    for (const code of [
+        'import type { Stats } from "node:fs";',
+        'export type { Stats } from "node:fs";',
+        'import type {\n  Stats,\n} from "node:fs";',
+        'import type fs from "node:fs";',
+        'import type * as fs from "node:fs";',
+        'export type * from "node:fs";',
+    ])
         assert.deepEqual((await client(t, `${code}\nuseX();`)).findings, [], code);
 });
 

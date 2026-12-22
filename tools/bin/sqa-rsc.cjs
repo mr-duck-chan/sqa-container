@@ -10,6 +10,8 @@ const SKIP = new Set(['node_modules', 'dist', 'build', 'out', 'coverage']);
 const SOURCE = /\.(?:[cm]?[jt]sx?)$/;
 const DIRECTIVE = /^(?:\s|\/\/[^\n]*\n|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*(['"])use client\1/;
 const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"])([^'"\n]+)\1/g;
+// TypeScript erases these; a default import named `type` stays.
+const TYPE_IMPORT = /\b(?:import|export)\s+type\s*(?:\{[^}]*\}|\*(?:\s*as\s+[\w$]+)?|\s[\w$]+\s)\s*from\s*(['"])[^'"\n]+\1/g;
 // Hooks, event props, browser globals and context are what actually need the client.
 const CLIENT = /\buse[A-Z]\w*\s*\(|\son[A-Z]\w*=|\b(?:window|document|localStorage|sessionStorage|navigator)\b|\bcreateContext\b|^\s*export\s+(?:\*|\{[^}]*\})\s+from\b/m;
 const builtins = new Set(builtinModules.flatMap(m => [m, `node:${m}`]));
@@ -45,7 +47,9 @@ function check(file) {
         const before = text.slice(0, index).split('\n');
         findings.push({ file, line: before.length, column: before.at(-1).length + 1, severity, rule, message });
     };
-    for (const m of text.matchAll(IMPORT)) {
+    // Same length, so the positions of the other imports do not move.
+    const code = text.replace(TYPE_IMPORT, m => ' '.repeat(m.length));
+    for (const m of code.matchAll(IMPORT)) {
         const spec = m[2];
         if (spec === 'server-only' || builtins.has(spec))
             add(m.index, 'error', 'server-import-in-client', `componente cliente importa ${spec}, que solo funciona en el servidor`);

@@ -1,5 +1,5 @@
 use crate::{ResultStore, docker::Result};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -521,7 +521,10 @@ impl ResultStore {
 
     /// Accept the current findings; `check` then fails only on errors missing from them.
     pub fn accept(&mut self) -> Result<usize> {
-        let tx = self.0.transaction()?;
+        // SQLite does not wait for the write lock in a transaction that has already read.
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let analyzed: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM analyses WHERE published IS NOT NULL)",
             [],
@@ -1528,7 +1531,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug: sqa-container-ce8"]
     fn accept_waits_for_a_concurrent_writer() -> Result<()> {
         assert_eq!(during_a_write("accept", ResultStore::accept)?, 2);
         Ok(())

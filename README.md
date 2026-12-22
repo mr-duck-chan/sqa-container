@@ -319,7 +319,8 @@ SQA busca la versión de Node en este orden:
 2. `.node-version`
 3. `engines.node` de `package.json`
 
-Sin una declaración usa la base `node:lts-bookworm-slim`. Las versiones numéricas
+Sin una declaración usa la base `node:lts-bookworm-slim`. `lts/iron`, `lts/jod`,
+`lts/krypton` y `lts/lithium` eligen Node 20, 22, 24 y 26. Las versiones numéricas
 conservan su precisión. Para rangos, SQA elige la menor versión mayor
 compatible con el proyecto y con SQA. Luego valida la versión real de la
 imagen contra ambos requisitos. Si la etiqueta no sirve, fija una versión

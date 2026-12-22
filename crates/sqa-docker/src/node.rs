@@ -17,13 +17,14 @@ impl NodeImage {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 other => other?,
             };
+            let parse = |spec: &str| Self::parse(spec).map_err(|e| format!("{file}: {e}").into());
             if file == "package.json" {
                 let package: Value = serde_json::from_str(&raw)?;
                 if let Some(node) = package.pointer("/engines/node") {
-                    return Self::parse(node.as_str().ok_or("engines.node debe ser texto")?);
+                    return parse(node.as_str().ok_or("engines.node debe ser texto")?);
                 }
             } else {
-                return Self::parse(
+                return parse(
                     raw.lines()
                         .map(|s| s.split('#').next().unwrap().trim())
                         .find(|s| !s.is_empty())
@@ -35,7 +36,14 @@ impl NodeImage {
     }
 
     fn parse(spec: &str) -> Result<Self> {
-        let spec = spec.trim().trim_start_matches('v');
+        let spec = match spec.trim().trim_start_matches('v') {
+            // The LTS lines SQA supports, by the names nvm and fnm accept.
+            "lts/iron" => "20",
+            "lts/jod" => "22",
+            "lts/krypton" => "24",
+            "lts/lithium" => "26",
+            spec => spec,
+        };
         let (version, range) = match spec {
             "lts/*" | "lts" | "*" => ("lts".to_owned(), None),
             "node" | "current" => ("current".to_owned(), None),
@@ -183,6 +191,7 @@ mod tests {
     #[case::null(&[("package.json", r#"{"engines":{"node":null}}"#)], "engines.node debe ser texto")]
     #[case::malformed(&[("package.json", "{")], "EOF")]
     #[case::unsupported(&[("package.json", r#"{"engines":{"node":"^18"}}"#)], "Node ^18 no soportado")]
+    #[case::unknown_name(&[(".nvmrc", "lts/unknown")], ".nvmrc: ")]
     fn refuses(#[case] files: &[(&str, &str)], #[case] expected: &str, #[context] ctx: Context) {
         let error = detect(ctx.description.unwrap(), files).unwrap_err();
         assert!(error.contains(expected), "{error}");
@@ -223,7 +232,8 @@ mod tests {
     #[rstest]
     #[case("lts/jod", "22")]
     #[case("lts/krypton", "24")]
-    #[ignore = "bug: sqa-container-20u"]
+    #[case("lts/iron", "20")]
+    #[case("lts/lithium", "26")]
     fn selects_named_lts_lines(#[case] spec: &str, #[case] expected: &str) {
         let tag = NodeImage::parse(spec)
             .map(|n| n.tag)

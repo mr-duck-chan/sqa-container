@@ -38,25 +38,40 @@ for (const name of Object.keys(manifest.dependencies ?? {})) {
         warn(name, 'heavy-dependency', `${name} ocupa ${(bytes / 1024 / 1024).toFixed(1)} MB en node_modules`);
 }
 
-// Every installed copy, including the ones nested under other packages.
+// Every installed copy, including the ones nested under other packages or linked from them.
 const versions = new Map();
+const scanned = new Set();
+// Follows links; false for a dangling one.
+const isDirectory = file => fs.existsSync(file) && fs.statSync(file).isDirectory();
 function scan(modules) {
-    if (!fs.existsSync(modules)) return;
-    for (const entry of fs.readdirSync(modules, { withFileTypes: true })) {
-        if (entry.name.startsWith('.') || !entry.isDirectory()) continue;
-        const dirs = entry.name.startsWith('@')
-            ? fs.readdirSync(path.join(modules, entry.name)).map(n => path.join(modules, entry.name, n))
-            : [path.join(modules, entry.name)];
-        for (const dir of dirs) {
+    if (!isDirectory(modules)) return;
+    const real = fs.realpathSync(modules);
+    if (scanned.has(real)) return;
+    scanned.add(real);
+    for (const entry of fs.readdirSync(real)) {
+        const full = path.join(real, entry);
+        if (entry.startsWith('.') || !isDirectory(full)) continue;
+        const links = entry.startsWith('@') ? fs.readdirSync(full).map(n => path.join(full, n)) : [full];
+        for (const link of links.filter(isDirectory)) {
+            const dir = fs.realpathSync(link);
             try {
                 const { name, version } = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
                 if (name && version) versions.set(name, (versions.get(name) ?? new Set()).add(version));
             } catch {}
             scan(path.join(dir, 'node_modules'));
+            // In an isolated layout, the dependencies of a package are its siblings.
+            const parent = path.dirname(dir);
+            const siblings = path.basename(parent).startsWith('@') ? path.dirname(parent) : parent;
+            if (path.basename(siblings) === 'node_modules') scan(siblings);
         }
     }
 }
 scan('node_modules');
+// An isolated layout does not link the workspaces from the root.
+// shortcut: Node 20 has no globSync, so it skips them; remove the check when SQA drops Node 20.
+const members = manifest.workspaces?.packages ?? manifest.workspaces;
+if (Array.isArray(members) && fs.globSync)
+    for (const dir of fs.globSync(members)) scan(path.join(dir, 'node_modules'));
 // Only packages the project lists; transitive duplicates are not its decision.
 const listed = new Set(Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }));
 for (const [name, found] of versions)

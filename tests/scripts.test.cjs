@@ -133,9 +133,7 @@ test('deps: skips hidden folders, loose files and broken manifests', async t => 
     assert.deepEqual(rules(await report('sqa-deps.cjs', root)), []);
 });
 
-test('deps: finds duplicates in the isolated layout Bun uses for workspaces', {
-    todo: 'bug: sqa-container-ctw',
-}, async t => {
+test('deps: finds duplicates in the isolated layout Bun uses for workspaces', async t => {
     // What `bun install` 1.5.0 creates with `linker = "isolated"`.
     const root = project(t, {
         'package.json': JSON.stringify({ dependencies: { ms: '2.1.3', debug: '2.6.9' } }),
@@ -148,6 +146,52 @@ test('deps: finds duplicates in the isolated layout Bun uses for workspaces', {
     fs.symlinkSync('.bun/debug@2.6.9/node_modules/debug', path.join(modules, 'debug'));
     fs.symlinkSync('../../ms@2.0.0/node_modules/ms', path.join(modules, '.bun/debug@2.6.9/node_modules/ms'));
     assert.deepEqual(rules(await report('sqa-deps.cjs', root)), ['duplicate-dependency']);
+});
+
+test('deps: follows links to workspaces and scoped packages, and skips the broken ones', async t => {
+    const root = project(t, {
+        'package.json': JSON.stringify({ dependencies: { web: '1', ms: '2', '@s/a': '1' } }),
+        'node_modules/ms/package.json': pkg('ms', '2.1.3'),
+        'node_modules/loose': '',
+        'node_modules/@loose': '',
+        'node_modules/@s/loose': '',
+        'node_modules/.bun/@s+a@1.0.0/node_modules/@s/a/package.json': pkg('@s/a', '1.0.0'),
+        'node_modules/.bun/@s+a@1.0.0/node_modules/ms/package.json': pkg('ms', '1.0.0'),
+        'packages/web/package.json': pkg('web', '1.0.0'),
+        'packages/web/node_modules/ms/package.json': pkg('ms', '2.0.0'),
+        // Next to a linked workspace, but not installed.
+        'packages/old/package.json': pkg('web', '0.1.0'),
+    });
+    for (const [link, target] of Object.entries({
+        'node_modules/web': '../packages/web',
+        'node_modules/@s/a': '../.bun/@s+a@1.0.0/node_modules/@s/a',
+        'packages/web/node_modules/root': '../../..',
+        'node_modules/gone': 'missing',
+        'node_modules/@gone': 'missing',
+        'node_modules/@s/gone': 'missing',
+        'node_modules/loop': 'loop',
+        'node_modules/file': 'loose',
+    }))
+        fs.symlinkSync(target, path.join(root, link));
+    const { findings } = await report('sqa-deps.cjs', root);
+    assert.deepEqual(
+        findings.map(f => [f.line, f.message]),
+        [[1, 'ms instalado en 3 versiones: 1.0.0, 2.0.0, 2.1.3']],
+    );
+});
+
+test('deps: finds duplicates in workspaces the root does not link', {
+    skip: !fs.globSync && 'needs Node 22',
+}, async t => {
+    for (const workspaces of [['packages/*'], { packages: ['packages/*'] }]) {
+        const root = project(t, {
+            'package.json': JSON.stringify({ workspaces, dependencies: { ms: '2' } }),
+            'node_modules/ms/package.json': pkg('ms', '2.1.3'),
+            'packages/README.md': '',
+            'packages/web/node_modules/ms/package.json': pkg('ms', '2.0.0'),
+        });
+        assert.deepEqual(rules(await report('sqa-deps.cjs', root)), ['duplicate-dependency']);
+    }
 });
 
 test('deps: points at the dependency, not at a script with the same name', async t => {

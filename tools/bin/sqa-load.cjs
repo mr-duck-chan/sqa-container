@@ -45,7 +45,7 @@ async function main() {
         while (!(await listening())) {
             if (exited !== null || Date.now() > deadline) {
                 const why = exited !== null ? `terminó con ${exited}` : `no escuchó en ${STARTUP_MS / 1000} s`;
-                warn('load-start-failed', `\`bun run start\` con PORT=${PORT} ${why}; ¿falta compilar o alguna variable de entorno?`);
+                warn('load-start-failed', `\`bun run start\` con PORT=${PORT} ${why}; ¿falta compilar o alguna variable en \`.env.sqa\`?`);
                 return done();
             }
             await sleep(250);

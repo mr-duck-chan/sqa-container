@@ -27,7 +27,7 @@ if (fs.existsSync('package.json') && JSON.parse(fs.readFileSync('package.json', 
         if (oomKills() > before || status === 134 || signal === 'SIGABRT')
             fail('build-out-of-memory', '`bun run build` se quedó sin memoria en el laboratorio (límite de 2 GiB)');
         else
-            fail('build-failed', `\`bun run build\` terminó con ${status ?? signal}; si falta una variable de entorno, recuerda que \`.env\` no se sincroniza`);
+            fail('build-failed', `\`bun run build\` terminó con ${status ?? signal}; si falta una variable de entorno, añádela a \`.env.sqa\``);
     }
 }
 console.log(JSON.stringify({ files: null, findings }));

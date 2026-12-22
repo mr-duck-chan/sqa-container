@@ -82,7 +82,7 @@ salvo los de Secretlint. El alias `@/` o `~/` se busca en `src/` y luego en la r
 | `audit` | Una entrada en `package.json` por aviso de seguridad; `high` y `critical` son errores. Copia el `package.json` y el lockfile del proyecto a un directorio temporal, genera allí un `bun.lock` y ejecuta `bun audit`. Necesita red. No admite workspaces. |
 | `deps` | Avisos en `package.json` para cada dependencia de producción que ocupa más de 10 MB en `node_modules` y para cada paquete listado en `dependencies` o `devDependencies` que está instalado en varias versiones. |
 | `rsc` | En cada archivo con `"use client"`: un error por importar `server-only` o un módulo de Node (`fs`, `node:path`...), un aviso por importar un paquete de más de 10 MB y un aviso si no usa hooks, eventos (`on*=`), APIs del navegador ni `createContext`, ni reexporta otro módulo. Busca con expresiones regulares, no con un parser. Omite `node_modules`, `dist`, `build`, `out`, `coverage` y las carpetas ocultas. |
-| `build` | Ejecuta `bun run build` si el proyecto define el script. Su salida va a la terminal. Si falla, publica un error en `package.json`, que distingue la falta de memoria (el laboratorio tiene 2 GiB). `.env` no se sincroniza: si el build necesita sus variables, usa `--skip build`. Lo que genera queda solo en el laboratorio. |
+| `build` | Ejecuta `bun run build` si el proyecto define el script. Su salida va a la terminal. Si falla, publica un error en `package.json`, que distingue la falta de memoria (el laboratorio tiene 2 GiB). Si necesita variables de entorno, ponlas en `.env.sqa` (ver abajo). Lo que genera queda solo en el laboratorio. |
 | `load` | Si el proyecto define el script `start`, lo ejecuta con `PORT=3000` y `NODE_ENV=production`, espera hasta 60 s a que escuche y lanza autocannon contra `GET /` durante 10 s con 10 conexiones. Imprime req/s y p99 en la terminal. No se ejecuta si `build` falló en el mismo `check`, y conserva sus hallazgos anteriores. Con `--skip build` o `--only load` mide la última compilación, que puede ser antigua. Avisa si no arranca (por ejemplo, falta compilar), si el puerto ya está ocupado, si hay errores o respuestas fuera de 2xx, o si sirve menos de 100 req/s. El servidor y autocannon comparten la CPU del laboratorio, así que la cifra sirve para comparar entre ejecuciones, no como capacidad real. |
 | `test` | Ejecuta `bun run test` si el proyecto define el script (salvo el `no test specified` de `npm init`). Su salida va a la terminal; si falla, publica un error en `package.json`. |
 
@@ -90,6 +90,25 @@ Cada analizador imprime una línea de resumen JSON con su nombre, generación,
 archivos analizados (`null` en Knip, la auditoría, las pruebas, `deps`, `build` y `load`), errores y
 advertencias. `check` termina con 1 si algún analizador publica errores nuevos
 (`new_errors`) o falla, y con 0 en otro caso. Sin línea base, todos los errores son nuevos.
+
+#### Variables de entorno
+
+`.env` nunca llega al laboratorio, porque el build ejecuta código de tus dependencias y
+tiene acceso a la red. Si `build`, `load` o `test` necesitan variables, crea `.env.sqa` en
+la raíz del proyecto:
+
+```sh
+cp .env.example .env.sqa
+```
+
+SQA pasa sus variables solo a esos tres analizadores y no copia el archivo al
+laboratorio. `run` y `watch` no las reciben. Suele bastar con valores falsos que tengan el
+formato correcto. Si el build consulta un servicio, usa credenciales de desarrollo, nunca
+de producción, y comprueba que `.gitignore` incluya `.env.sqa`: los valores pueden acabar
+en los archivos compilados (por ejemplo, `NEXT_PUBLIC_*`) o en la salida que guarda
+`results`. Para un servicio de tu equipo, usa `host.docker.internal` en vez de `localhost`
+(probado con Colima). Admite comillas y valores de varias líneas, pero no expande `$VAR`.
+No puede ser un enlace simbólico.
 
 #### Línea base
 
@@ -145,6 +164,7 @@ actualizan `findings`.
 | [tools/oxlint/.oxlintrc.json](tools/oxlint/.oxlintrc.json) | Activa `correctness` y `perf` como advertencia con los plugins Unicorn, TypeScript, OXC, React y React Perf (props con objetos, arrays, funciones o JSX nuevos en cada render). |
 | [tools/bin/sqa-deps.cjs](tools/bin/sqa-deps.cjs) | Script del analizador `deps`. |
 | [tools/bin/sqa-rsc.cjs](tools/bin/sqa-rsc.cjs) | Script del analizador `rsc`. |
+| [tools/bin/sqa-env.cjs](tools/bin/sqa-env.cjs) | Pasa las variables de `.env.sqa` a `build`, `load` y `test`. |
 | [tools/bin/sqa-build.cjs](tools/bin/sqa-build.cjs) | Script del analizador `build`. |
 | [tools/bin/sqa-load.cjs](tools/bin/sqa-load.cjs) | Script del analizador `load`. |
 

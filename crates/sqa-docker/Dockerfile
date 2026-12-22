@@ -55,9 +55,10 @@ RUN printf '%s\n' '{"rules":[{"id":"@secretlint/secretlint-rule-preset-recommend
     && secretlint --version
 COPY tools/bin/sqa-deps.cjs /usr/local/bin/sqa-deps
 COPY tools/bin/sqa-rsc.cjs /usr/local/bin/sqa-rsc
+COPY tools/bin/sqa-env.cjs /usr/local/bin/sqa-env
 COPY tools/bin/sqa-build.cjs /usr/local/bin/sqa-build
 COPY tools/bin/sqa-load.cjs /usr/local/bin/sqa-load
-RUN chmod 755 /usr/local/bin/sqa-deps /usr/local/bin/sqa-rsc /usr/local/bin/sqa-build /usr/local/bin/sqa-load
+RUN chmod 755 /usr/local/bin/sqa-deps /usr/local/bin/sqa-rsc /usr/local/bin/sqa-env /usr/local/bin/sqa-build /usr/local/bin/sqa-load
 # The runner's output goes to stderr; stdout only carries the JSON result for `check`.
 RUN printf '%s\n' '#!/bin/sh' \
     'node -e '\''const t=require("./package.json").scripts?.test; process.exit(t && !t.includes("no test specified") ? 0 : 3)'\'' 2>/dev/null \' \

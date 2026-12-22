@@ -243,6 +243,31 @@ fn check_build(root: &Path) -> Result<()> {
     let (code, stdout) = check("true")?;
     assert_eq!(code, Some(0), "{stdout}");
     assert!(stdout.contains(r#""analyzer":"load""#), "{stdout}");
+    // .env.sqa reaches the scripts that run project code, and nothing else in the lab.
+    fs::write(
+        root.join(".env.sqa"),
+        "# falso\nexport A='x y'\nB=\"l1\nl2\"\n",
+    )?;
+    let probe = r#"node -e "process.exit(process.env.A==='x y'&&process.env.B==='l1\nl2'&&!process.env.SQA_ENV?0:5)""#;
+    let (code, stdout) = check(probe)?;
+    assert_eq!(code, Some(0), "{stdout}");
+    let hidden = run(
+        root,
+        &["sh", "-c", r#"[ -z "$A$SQA_ENV" ] && [ ! -e .env.sqa ]"#],
+    );
+    assert!(hidden.status.success(), "{hidden:?}");
+    fs::remove_file(root.join(".env.sqa"))?;
+    // The baseline above accepts this error, so look at the report instead of the exit code.
+    let (_, stdout) = check(probe)?;
+    assert!(
+        stdout.contains(r#""analyzer":"build","errors":1"#),
+        "{stdout}"
+    );
+    std::os::unix::fs::symlink("/etc/hosts", root.join(".env.sqa"))?;
+    let (code, stdout) = check("true")?;
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(!stdout.contains(r#""analyzer":"build""#), "{stdout}");
+    fs::remove_file(root.join(".env.sqa"))?;
     fs::remove_file(root.join("package.json"))?;
     // Build output stays in the lab; jscpd must not report its copies.
     let script = "mkdir -p .next/x dist && yes 'debugger;' | head -300 > .next/x/a.ts \

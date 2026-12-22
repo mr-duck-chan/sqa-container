@@ -42,6 +42,10 @@ const BUILD_FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../tools/bin/sqa-rsc.cjs"),
     ),
     (
+        "tools/bin/sqa-env.cjs",
+        include_bytes!("../../../tools/bin/sqa-env.cjs"),
+    ),
+    (
         "tools/bin/sqa-build.cjs",
         include_bytes!("../../../tools/bin/sqa-build.cjs"),
     ),

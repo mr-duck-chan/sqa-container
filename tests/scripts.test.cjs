@@ -194,6 +194,17 @@ test('deps: finds duplicates in workspaces the root does not link', {
     }
 });
 
+test('deps: reads manifests that start with a BOM', async t => {
+    const manifest = JSON.stringify({ scripts: { ms: 'ms' }, devDependencies: { ms: '2' } }, null, 2);
+    const root = project(t, {
+        'package.json': `\uFEFF${manifest}`,
+        'node_modules/ms/package.json': pkg('ms', '2.1.3'),
+        'node_modules/debug/node_modules/ms/package.json': `\uFEFF${pkg('ms', '2.0.0')}`,
+    });
+    const { findings } = await report('sqa-deps.cjs', root);
+    assert.deepEqual(findings.map(f => [f.line, f.rule]), [[6, 'duplicate-dependency']]);
+});
+
 test('deps: points at the dependency, not at a script with the same name', async t => {
     const root = project(t, {
         'package.json': JSON.stringify({ scripts: { next: 'next dev' }, dependencies: { next: '15' } }, null, 2),

@@ -9,7 +9,9 @@ const findings = [];
 const done = () => console.log(JSON.stringify({ files: null, findings }));
 
 if (!fs.existsSync('package.json') || !fs.existsSync('node_modules')) return done();
-const text = fs.readFileSync('package.json', 'utf8');
+// JSON.parse rejects the BOM that some Windows editors add.
+const read = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+const text = read('package.json');
 const manifest = JSON.parse(text);
 // From the section that lists the package: a script can have the same name.
 const lineOf = name => {
@@ -55,7 +57,7 @@ function scan(modules) {
         for (const link of links.filter(isDirectory)) {
             const dir = fs.realpathSync(link);
             try {
-                const { name, version } = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+                const { name, version } = JSON.parse(read(path.join(dir, 'package.json')));
                 if (name && version) versions.set(name, (versions.get(name) ?? new Set()).add(version));
             } catch {}
             scan(path.join(dir, 'node_modules'));

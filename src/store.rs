@@ -162,7 +162,15 @@ impl ResultStore {
             .ok_or("resultado inexistente para este proyecto")?;
         let mut result = summary(row)?;
         for key in ["stdout", "stderr"] {
-            let bytes: Vec<u8> = row.get(key)?;
+            let mut bytes: Vec<u8> = row.get(key)?;
+            // Done on read so history saved before this check is readable too.
+            if result["truncated"] == true
+                && bytes.len() == MAX_BYTES
+                && let Err(error) = str::from_utf8(&bytes)
+                && error.error_len().is_none()
+            {
+                bytes.truncate(error.valid_up_to());
+            }
             result[key] = match String::from_utf8(bytes) {
                 Ok(text) => Value::String(text),
                 Err(binary) => json!({"bytes": binary.into_bytes()}),
@@ -289,7 +297,6 @@ mod tests {
 
     /// The README promises text for UTF-8 output; only the preview limit splits this one.
     #[test]
-    #[ignore = "bug: sqa-container-amw"]
     fn text_cut_at_the_limit_is_still_text() -> Result<()> {
         let db = ResultStore::connect(Path::new(":memory:"))?;
         let mut capture = Capture::default();
@@ -302,6 +309,32 @@ mod tests {
         assert_eq!(row["truncated"], true);
         let text = row["stdout"].as_str().expect("stdout es texto UTF-8");
         assert!(text.starts_with("aññ"));
+        assert_eq!(text.len(), MAX_BYTES - 1);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_character_cut_by_the_limit_is_dropped() -> Result<()> {
+        let db = ResultStore::connect(Path::new(":memory:"))?;
+        let full = |end: &[u8]| [vec![b'a'; MAX_BYTES - end.len()], end.to_vec()].concat();
+        for (id, output) in [
+            // The program itself ended mid-character.
+            b"a\xc3".to_vec(),
+            full(b"\xc3"),
+            // Binary output, cut or not.
+            [full(b"\xff"), b"a".to_vec()].concat(),
+            [full(b"\xffa\xc3"), b"\xb1".to_vec()].concat(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut capture = Capture::default();
+            capture.push(&Output::Stdout(&output));
+            db.save(&job(), &Ok(0), Duration::ZERO, capture)?;
+            let kept = &output[..output.len().min(MAX_BYTES)];
+            let row = db.get(id as i64 + 1)?;
+            assert!(row["stdout"] == json!({"bytes": kept}), "case {id}");
+        }
         Ok(())
     }
 

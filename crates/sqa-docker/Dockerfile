@@ -61,8 +61,10 @@ COPY tools/bin/sqa-load.cjs /usr/local/bin/sqa-load
 RUN chmod 755 /usr/local/bin/sqa-deps /usr/local/bin/sqa-rsc /usr/local/bin/sqa-env /usr/local/bin/sqa-build /usr/local/bin/sqa-load
 # The runner's output goes to stderr; stdout only carries the JSON result for `check`.
 RUN printf '%s\n' '#!/bin/sh' \
-    'node -e '\''const t=require("./package.json").scripts?.test; process.exit(t && !t.includes("no test specified") ? 0 : 3)'\'' 2>/dev/null \' \
-    '  || { echo "{\"ran\":false}"; exit 0; }' \
+    '[ -f package.json ] || { echo "{\"ran\":false}"; exit 0; }' \
+    'node -e '\''const t=require("./package.json").scripts?.test; process.exit(t && !t.includes("no test specified") ? 0 : 3)'\''' \
+    '# Only 3 means "no script": an unreadable package.json must not pass as such.' \
+    'case $? in 0) ;; 3) echo "{\"ran\":false}"; exit 0 ;; *) exit 2 ;; esac' \
     'bun run test >&2' \
     'echo "{\"ran\":true,\"code\":$?}"' > /usr/local/bin/sqa-test \
     && chmod 755 /usr/local/bin/sqa-test

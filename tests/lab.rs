@@ -511,7 +511,7 @@ fn check_prints_only_summaries_when_it_installs() {
 }
 
 #[test]
-#[ignore = "bug: sqa-container-6hv"]
+#[ignore = "requires Docker with youki"]
 fn an_unreadable_package_does_not_pass_the_tests() {
     let lab = Lab::new(
         "invalid",

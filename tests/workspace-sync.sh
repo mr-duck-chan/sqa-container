@@ -24,7 +24,9 @@ id=$(docker inspect -f '{{.Id}}' "$name")
 test "$(docker inspect -f '{{index .Config.Labels "sqa.project"}}' "$id")" = "$name"
 trap 'docker rm -f "$id"; docker volume rm "$name-data"; rm -rf "$project"' EXIT
 
-check_sync 3 0
+# `start` already synced; only the files that are not excluded may be there.
+test "$(docker exec "$id" ls -A live | LC_ALL=C sort)" = "$(printf '.gitignore\n.nvmrc\na file')"
+check_sync 0 0
 docker exec "$id" test -x 'live/a file'
 docker exec "$id" cat 'live/a file' | cmp - "$project/a file"
 docker exec "$id" touch live/report
@@ -49,7 +51,8 @@ check_sync 1 1
 rm "$project/b"
 sqa stop
 sqa start
-check_sync 0 1
+docker exec "$id" test ! -e live/b
+check_sync 0 0
 docker exec "$id" test -f live/report
 test ! -e "$project/report"
 mkdir "$project/many"

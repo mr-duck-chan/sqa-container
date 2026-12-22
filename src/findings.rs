@@ -851,4 +851,683 @@ mod tests {
         }
         Ok(())
     }
+
+    fn memory() -> ResultStore {
+        ResultStore::connect(Path::new(":memory:")).unwrap()
+    }
+
+    fn publish(db: &mut ResultStore, program: &str, code: u8, stdout: &str) -> Result<Value> {
+        let id = db.begin(program)?;
+        db.publish(program, id, code, stdout.as_bytes())
+    }
+
+    /// An Oxlint report from (file, line, severity, code, message).
+    fn lint(found: &[(&str, u32, &str, &str, &str)]) -> String {
+        let found: Vec<Value> = found
+            .iter()
+            .map(|(file, line, severity, code, message)| {
+                json!({"filename":file,"severity":severity,"code":code,"message":message,
+                    "labels":[{"span":{"line":line,"column":1}}]})
+            })
+            .collect();
+        json!({"number_of_files":1,"diagnostics":found}).to_string()
+    }
+
+    /// A report from one of SQA's own scripts with one error per message.
+    fn script(messages: &[&str]) -> String {
+        let found: Vec<Value> = messages
+            .iter()
+            .map(|message| {
+                json!({"file":"a.tsx","line":1,"column":1,"severity":"error",
+                    "rule":"server-import-in-client","message":message})
+            })
+            .collect();
+        json!({"files":1,"findings":found}).to_string()
+    }
+
+    #[test]
+    fn names_every_analyzer_program() {
+        for (program, name) in ANALYZERS {
+            assert_eq!(analyzer(program).unwrap(), name);
+        }
+        // The published name is not a program, except where both match.
+        for program in ["", "node", "jscpd", "sqa-oxlint", "OXLINT", "oxlint "] {
+            assert!(analyzer(program).is_err(), "{program:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_reports_and_keeps_the_previous_ones() -> Result<()> {
+        let mut db = memory();
+        publish(&mut db, "oxlint", 1, std::str::from_utf8(REPORT)?)?;
+        let before = db.findings(None, None, false, false)?;
+        let place = r#"{"name":"a.ts","start":1,"end":2,"startLoc":{"line":1,"column":0}}"#;
+        let nameless = place.replace("a.ts", "");
+        let clones = |first: &str, second: &str| {
+            format!(
+                r#"{{"statistics":{{"total":{{"sources":1}}}},"duplicates":[
+                {{"lines":2,"kind":"exact","firstFile":{first},"secondFile":{second}}}]}}"#
+            )
+        };
+        let (first, second) = (clones(&nameless, place), clones(place, &nameless));
+        for (program, code, stdout, error) in [
+            (
+                "oxlint",
+                2,
+                r#"{"diagnostics":[],"number_of_files":1}"#,
+                "código 2",
+            ),
+            ("oxlint", 0, "", "inválido"),
+            ("oxlint", 0, r#"{"diagnostics":[]}"#, "number_of_files"),
+            (
+                "oxlint",
+                0,
+                r#"{"number_of_files":1,"diagnostics":[{"filename":"a","message":"m","severity":"advice"}]}"#,
+                "inválido",
+            ),
+            (
+                "oxlint",
+                1,
+                r#"{"number_of_files":1,"diagnostics":[{"filename":"a","message":"m","severity":"warning"}]}"#,
+                "sin informar",
+            ),
+            (
+                "sqa-jscpd",
+                1,
+                r#"{"statistics":{"total":{"sources":0}},"duplicates":[]}"#,
+                "código 1",
+            ),
+            ("sqa-jscpd", 0, r#"{"duplicates":[]}"#, "statistics"),
+            (
+                "sqa-jscpd",
+                0,
+                r#"{"statistics":{"total":{"sou"#,
+                "inválido",
+            ),
+            ("sqa-jscpd", 0, &first, "clon"),
+            ("sqa-jscpd", 0, &second, "clon"),
+            ("sqa-knip", 1, r#"{"issues":[]}"#, "código 1"),
+            ("sqa-knip", 0, r#"{"issues":["#, "inválido"),
+            ("sqa-knip", 0, "{}", "sin issues"),
+            ("sqa-knip", 0, r#"{"issues":{}}"#, "sin issues"),
+            ("sqa-knip", 0, r#"{"issues":[{"files":[]}]}"#, "sin archivo"),
+            (
+                "sqa-knip",
+                0,
+                r#"{"issues":[{"file":"","files":[]}]}"#,
+                "sin archivo",
+            ),
+            (
+                "sqa-knip",
+                0,
+                r#"{"issues":[{"file":"a.ts","exports":[{"line":1}]}]}"#,
+                "a.ts",
+            ),
+            (
+                "sqa-knip",
+                0,
+                r#"{"issues":[{"file":"a.ts","duplicates":[[]]}]}"#,
+                "a.ts",
+            ),
+            ("secretlint", 2, "[]", "código 2"),
+            ("secretlint", 0, "[", "inválido"),
+            (
+                "secretlint",
+                1,
+                r#"[{"filePath":"/workspace/live/a.ts","messages":[]}]"#,
+                "sin informar",
+            ),
+            (
+                "secretlint",
+                0,
+                r#"[{"filePath":"/etc/passwd","messages":[]}]"#,
+                "fuera",
+            ),
+            (
+                "secretlint",
+                0,
+                r#"[{"filePath":"/workspace/live-old/a.ts","messages":[]}]"#,
+                "fuera",
+            ),
+            (
+                "secretlint",
+                0,
+                r#"[{"filePath":"a.ts","messages":[]}]"#,
+                "fuera",
+            ),
+            ("sqa-audit", 2, "{}", "código 2"),
+            ("sqa-audit", 0, "", "inválido"),
+            ("sqa-audit", 0, r#"{"lodash":[{"title":"t"}]}"#, "inválido"),
+            ("sqa-audit", 1, r#"{"lodash":[]}"#, "sin informar"),
+            ("sqa-test", 1, r#"{"ran":true,"code":0}"#, "código 1"),
+            ("sqa-test", 0, "{}", "inválido"),
+            ("sqa-test", 0, r#"{"ran":true,"code":null}"#, "sin código"),
+            ("sqa-test", 0, r#"{"ran":true,"code":256}"#, "inválido"),
+            (
+                "sqa-rsc",
+                2,
+                r#"{"files":0,"findings":[]}"#,
+                "sqa-rsc terminó",
+            ),
+            ("sqa-build", 0, "", "sqa-build inválido"),
+            ("sqa-load", 0, r#"{"files":null}"#, "findings"),
+            (
+                "sqa-deps",
+                0,
+                r#"{"findings":[{"file":"a","severity":"info","rule":"r","message":"m"}]}"#,
+                "sqa-deps inválido",
+            ),
+            (
+                "sqa-deps",
+                0,
+                r#"{"findings":[{"file":"a","severity":"error","message":"m"}]}"#,
+                "rule",
+            ),
+        ] {
+            let failed = publish(&mut db, program, code, stdout)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                failed.contains(error),
+                "{program} {code} {stdout}: {failed}"
+            );
+            assert_eq!(db.findings(None, None, false, false)?, before, "{program}");
+        }
+        assert!(db.publish("node", 1, 0, b"").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn oxlint_accepts_its_notice_only_for_an_empty_project() {
+        let notice = "No files found to lint. Please check your paths and ignore patterns.\n";
+        let empty = r#"{"diagnostics":[],"number_of_files":0}"#;
+        let some = r#"{"diagnostics":[],"number_of_files":3}"#;
+        for (code, stdout, valid) in [
+            (0, format!("{notice}{empty}"), true),
+            (1, format!("{notice}{empty}"), true),
+            (2, format!("{notice}{empty}"), false),
+            (0, empty.into(), true),
+            (1, empty.into(), false),
+            (1, format!("{notice}{some}"), false),
+            (1, notice.into(), false),
+            (0, format!("{notice}{notice}{empty}"), false),
+        ] {
+            let result = oxlint(code, stdout.as_bytes());
+            assert_eq!(result.is_ok(), valid, "{code} {stdout}");
+            if let Ok((rows, files)) = result {
+                assert_eq!((rows.len(), files), (0, Some(0)));
+            }
+        }
+    }
+
+    #[test]
+    fn oxlint_maps_rules_and_the_first_label() -> Result<()> {
+        for (code, rule) in [
+            (json!("eslint(no-debugger)"), Some("no-debugger")),
+            (json!("typescript(TS2322)"), Some("typescript(TS2322)")),
+            (
+                json!("eslint-plugin-react(jsx-key)"),
+                Some("eslint-plugin-react(jsx-key)"),
+            ),
+            (json!("eslint(no-debugger"), Some("eslint(no-debugger")),
+            (Value::Null, None),
+        ] {
+            let report = json!({"number_of_files":1,"diagnostics":[{"filename":"./src/./a.ts",
+                "severity":"warning","message":"m","code":code,"labels":[
+                {"span":{"line":7,"column":3,"offset":90}},{"span":{"line":1,"column":1}}]}]});
+            let (rows, _) = oxlint(0, report.to_string().as_bytes())?;
+            let (file, line, column, _, found, _) = &rows[0];
+            assert_eq!(
+                (file.as_str(), *line, *column),
+                ("src/./a.ts", Some(7), Some(3))
+            );
+            assert_eq!(found.as_deref(), rule);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn jscpd_reports_clones_inside_one_file_and_without_a_kind() -> Result<()> {
+        let report = br#"{"statistics":{"total":{"sources":1}},"duplicates":[{"lines":4,
+            "firstFile":{"name":"./a.ts","start":1,"end":4,"startLoc":{"line":1,"column":0}},
+            "secondFile":{"name":"./a.ts","start":9,"end":12,"startLoc":{"line":9,"column":4}}}]}"#;
+        let (rows, files) = jscpd(0, report)?;
+        assert_eq!(files, Some(1));
+        let row = |line, column, message: &str| {
+            let (severity, rule) = ("warning".into(), Some("clone".into()));
+            (
+                "a.ts".into(),
+                Some(line),
+                Some(column),
+                severity,
+                rule,
+                message.into(),
+            )
+        };
+        let expected: [Row; 2] = [
+            row(1, 1, "4 líneas duplicadas en a.ts:9-12"),
+            row(9, 5, "4 líneas duplicadas en a.ts:1-4"),
+        ];
+        assert_eq!(rows, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn knip_reads_every_issue_shape() -> Result<()> {
+        let report = json!({"suppressed":[{"file":"old.ts","files":[{"name":"old.ts"}]}],"issues":[
+            {"file":"./a.ts","note":"text","count":3,"nothing":null,"types":[],
+             "binaries":[{"name":"tsc"}],
+             "cycles":[[{"name":"a.ts","line":2,"col":1},{"name":"b.ts"},{"name":"a.ts"}]],
+             "enumMembers":[{"namespace":"Color","name":"Red","line":4,"col":3}],
+             "files":[{"name":"a.ts"}],
+             "unlisted":[{"name":"huge","line":4294967296u64,"col":-1}]},
+            {"file":"b.ts"}]});
+        let (rows, files) = knip(0, report.to_string().as_bytes())?;
+        assert_eq!(files, None);
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(file, line, column, severity, rule, message)| {
+                assert_eq!((file.as_str(), severity.as_str()), ("a.ts", "warning"));
+                (rule.as_deref().unwrap(), *line, *column, message.as_str())
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("binaries", None, None, "tsc"),
+                ("cycles", Some(2), Some(1), "a.ts, b.ts, a.ts"),
+                ("enumMembers", Some(4), Some(3), "Red"),
+                ("files", None, None, "archivo sin usar"),
+                ("unlisted", None, None, "huge"),
+            ]
+        );
+        assert!(knip(0, br#"{"issues":[]}"#)?.0.is_empty());
+        Ok(())
+    }
+
+    /// Knip adds the owners of each file when the project has .github/CODEOWNERS.
+    #[test]
+    #[ignore = "bug: sqa-container-1zf"]
+    fn knip_owners_are_not_findings() -> Result<()> {
+        let report = br#"{"issues":[{"file":"a.ts","owners":[{"name":"@team"},{"name":"@lead"}],
+            "exports":[{"name":"unused","line":1,"col":1}]}]}"#;
+        let (rows, _) = knip(0, report)?;
+        let rules: Vec<_> = rows.iter().map(|r| r.4.as_deref().unwrap()).collect();
+        assert_eq!(rules, ["exports"]);
+        Ok(())
+    }
+
+    #[test]
+    fn secretlint_and_audit_map_severities_and_rules() -> Result<()> {
+        let prefix = "@secretlint/secretlint-rule-";
+        for (severity, expected) in [
+            ("error", "error"),
+            ("warning", "warning"),
+            ("info", "warning"),
+        ] {
+            for (rule, name) in [(format!("{prefix}aws"), "aws"), ("custom".into(), "custom")] {
+                let report = json!([{"filePath":"/workspace/live/src/a b.ts","messages":[{"message":"m",
+                    "ruleId":rule,"severity":severity,"loc":{"start":{"line":2,"column":0}}}]}]);
+                let (rows, files) = secretlint(0, report.to_string().as_bytes())?;
+                let row = (
+                    "src/a b.ts".into(),
+                    Some(2),
+                    Some(1),
+                    expected.into(),
+                    Some(name.into()),
+                    "m".into(),
+                );
+                assert_eq!((rows, files), (vec![row], Some(1)));
+            }
+        }
+        for (severity, expected) in [
+            ("critical", "error"),
+            ("high", "error"),
+            ("moderate", "warning"),
+            ("low", "warning"),
+        ] {
+            let report = json!({"empty":[],"@scope/pkg":[{"title":"T","severity":severity,
+                "url":"GHSA-1","vulnerable_versions":">=1 <2"}]});
+            let (rows, files) = audit(1, report.to_string().as_bytes())?;
+            let message = format!("@scope/pkg >=1 <2: T ({severity})");
+            let row = (
+                "package.json".into(),
+                None,
+                None,
+                expected.into(),
+                Some("GHSA-1".into()),
+                message,
+            );
+            assert_eq!((rows, files), (vec![row], None));
+        }
+        assert!(audit(0, b"{}")?.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_failed_test_run_is_a_finding() -> Result<()> {
+        for (report, message) in [
+            (r#"{"ran":false}"#, None),
+            (r#"{"ran":false,"code":1}"#, None),
+            (r#"{"ran":true,"code":0}"#, None),
+            (
+                r#"{"ran":true,"code":1}"#,
+                Some("las pruebas terminaron con código 1"),
+            ),
+            (
+                r#"{"ran":true,"code":137}"#,
+                Some("las pruebas terminaron con código 137"),
+            ),
+        ] {
+            let (rows, _) = tests(0, report.as_bytes())?;
+            assert_eq!(rows.first().map(|r| r.5.as_str()), message, "{report}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn analyzers_keep_separate_findings_and_generations() -> Result<()> {
+        let mut db = memory();
+        for _ in 0..3 {
+            db.begin("oxlint")?;
+        }
+        let summary = publish(&mut db, "oxlint", 1, std::str::from_utf8(REPORT)?)?;
+        assert_eq!(summary["generation"], 4);
+        // Every program other than Oxlint, so a clean run of one cannot clear another.
+        for program in ["sqa-deps", "sqa-rsc", "sqa-build", "sqa-load"] {
+            let summary = publish(&mut db, program, 0, &script(&["m"]))?;
+            assert_eq!(summary["generation"], 1, "{program}");
+        }
+        assert_eq!(
+            db.findings(None, None, false, true)?,
+            json!({"generation":4,"total":6,"errors":5,"warnings":1})
+        );
+        publish(&mut db, "sqa-rsc", 0, &script(&[]))?;
+        let left: Vec<_> = db
+            .findings(Some("a.tsx"), None, false, false)?
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["analyzer"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(left.len(), 3);
+        assert!(!left.contains(&"rsc".to_owned()));
+        assert_eq!(db.findings(None, None, false, true)?["generation"], 4);
+        Ok(())
+    }
+
+    #[test]
+    fn publishes_each_issued_generation_once() -> Result<()> {
+        let mut db = memory();
+        let clean = std::str::from_utf8(CLEAN)?.as_bytes();
+        // Nothing was issued yet.
+        assert!(db.publish("oxlint", 1, 0, clean).is_err());
+        let id = db.begin("oxlint")?;
+        db.publish("oxlint", id, 1, REPORT)?;
+        for generation in [id, id + 1, 0, -1] {
+            assert!(
+                db.publish("oxlint", generation, 0, clean).is_err(),
+                "{generation}"
+            );
+        }
+        assert_eq!(db.findings(None, None, false, true)?["total"], 2);
+        // A run that never published does not block the next one.
+        db.begin("oxlint")?;
+        assert_eq!(
+            publish(&mut db, "oxlint", 0, std::str::from_utf8(clean)?)?["generation"],
+            3
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_while_storing_rolls_everything_back() -> Result<()> {
+        let mut db = memory();
+        publish(&mut db, "oxlint", 1, std::str::from_utf8(REPORT)?)?;
+        let before = db.findings(None, None, false, false)?;
+        db.0.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON findings WHEN NEW.message='boom'
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )?;
+        let report = lint(&[
+            ("a.ts", 1, "error", "eslint(x)", "stored first"),
+            ("a.ts", 2, "error", "eslint(x)", "boom"),
+        ]);
+        assert!(publish(&mut db, "oxlint", 1, &report).is_err());
+        assert_eq!(db.findings(None, None, false, false)?, before);
+        assert_eq!(db.findings(None, None, false, true)?["generation"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn orders_findings_and_combines_filters() -> Result<()> {
+        let mut db = memory();
+        let report = lint(&[
+            ("b.ts", 1, "error", "eslint(x)", "1"),
+            ("a.ts", 10, "warning", "eslint(x)", "2"),
+            ("a.ts", 9, "error", "eslint(z)", "3"),
+            ("a.ts", 9, "error", "eslint(y)", "5"),
+            ("a.ts", 9, "error", "eslint(y)", "4"),
+        ]);
+        publish(&mut db, "oxlint", 1, &report)?;
+        publish(&mut db, "sqa-rsc", 0, &script(&["6"]))?;
+        for (file, severity, expected) in [
+            (None, None, "4 5 3 2 6 1"),
+            (Some("a.ts"), None, "4 5 3 2"),
+            (Some("./a.ts"), Some("warning"), "2"),
+            (None, Some("error"), "4 5 3 6 1"),
+            (Some("a"), None, ""),
+            (Some("%"), None, ""),
+            (Some("a.ts' OR 1=1 --"), None, ""),
+        ] {
+            let found = db.findings(file, severity, false, false)?;
+            let found = found.as_array().unwrap();
+            let messages: Vec<_> = found
+                .iter()
+                .map(|f| f["message"].as_str().unwrap())
+                .collect();
+            assert_eq!(messages.join(" "), expected, "{file:?} {severity:?}");
+            // The summary uses the same filters, but always reports the newest generation.
+            let summary = db.findings(file, severity, false, true)?;
+            assert_eq!(summary["total"], found.len());
+            let errors = found.iter().filter(|f| f["severity"] == "error").count();
+            assert_eq!(summary["errors"], errors);
+            assert_eq!(summary["warnings"], found.len() - errors);
+            assert_eq!(summary["generation"], 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn drops_only_the_vendored_folder_itself() -> Result<()> {
+        let mut db = memory();
+        db.1 = vec!["src/components/ui/".into()];
+        let report = lint(&[
+            ("./src/components/ui/a.ts", 1, "error", "eslint(x)", "m"),
+            ("src/components/ui/deep/b.ts", 1, "error", "eslint(x)", "m"),
+            ("src/components/ui-kit/c.ts", 1, "error", "eslint(x)", "m"),
+            (
+                "packages/web/src/components/ui/d.ts",
+                1,
+                "error",
+                "eslint(x)",
+                "m",
+            ),
+        ]);
+        let summary = publish(&mut db, "oxlint", 1, &report)?;
+        assert_eq!(
+            (&summary["errors"], &summary["new_errors"]),
+            (&json!(2), &json!(2))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn accept_replaces_the_previous_baseline() -> Result<()> {
+        let mut db = memory();
+        // A failed analysis leaves nothing to accept.
+        db.begin("oxlint")?;
+        assert!(db.accept().is_err());
+        let report = |message| lint(&[("a.ts", 1, "error", "eslint(x)", message)]);
+        publish(&mut db, "oxlint", 1, &report("old"))?;
+        assert_eq!(db.accept()?, 1);
+        assert_eq!(
+            publish(&mut db, "oxlint", 1, &report("new"))?["new_errors"],
+            1
+        );
+        assert_eq!(db.accept()?, 1);
+        assert_eq!(
+            publish(&mut db, "oxlint", 1, &report("new"))?["new_errors"],
+            0
+        );
+        assert_eq!(
+            publish(&mut db, "oxlint", 1, &report("old"))?["new_errors"],
+            1
+        );
+        // Accepting a clean project forgets every accepted finding.
+        publish(&mut db, "oxlint", 0, std::str::from_utf8(CLEAN)?)?;
+        assert_eq!(db.accept()?, 0);
+        assert_eq!(
+            publish(&mut db, "oxlint", 1, &report("new"))?["new_errors"],
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn baseline_counts_identical_copies() -> Result<()> {
+        let mut db = memory();
+        let copies = |n: u32| {
+            let found: Vec<_> = (1..=n)
+                .map(|i| ("a.ts", i, "error", "eslint(x)", "m"))
+                .collect();
+            lint(&found)
+        };
+        publish(&mut db, "oxlint", 1, &copies(3))?;
+        assert_eq!(db.accept()?, 3);
+        for (now, new) in [(2, 0), (3, 0), (5, 2)] {
+            assert_eq!(
+                publish(&mut db, "oxlint", 1, &copies(now))?["new_errors"],
+                new,
+                "{now}"
+            );
+            // Reading does not use the baseline up.
+            for _ in 0..2 {
+                assert_eq!(db.findings(None, None, true, true)?["total"], new, "{now}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn baseline_compares_every_part_of_a_finding_but_its_position() -> Result<()> {
+        let mut db = memory();
+        let known = ("a.ts", 1, "error", "eslint(x)", "m 1");
+        publish(&mut db, "oxlint", 1, &lint(&[known]))?;
+        db.accept()?;
+        for (found, new) in [
+            (("a.ts", 99, "error", "eslint(x)", "m 1"), 0),
+            (("b.ts", 1, "error", "eslint(x)", "m 1"), 1),
+            (("a.ts", 1, "warning", "eslint(x)", "m 1"), 1),
+            (("a.ts", 1, "error", "eslint(y)", "m 1"), 1),
+            // Oxlint messages keep their digits: they are part of the code, not measurements.
+            (("a.ts", 1, "error", "eslint(x)", "m 2"), 1),
+        ] {
+            let errors = u8::from(found.2 == "error");
+            let summary = publish(&mut db, "oxlint", errors, &lint(&[found]))?;
+            // A new warning is listed by `--new` but does not fail the check.
+            assert_eq!(
+                summary["new_errors"],
+                if errors == 1 { new } else { 0 },
+                "{found:?}"
+            );
+            assert_eq!(
+                db.findings(None, None, true, true)?["total"],
+                new,
+                "{found:?}"
+            );
+        }
+        // The same finding from another analyzer is a different one.
+        let rsc = json!({"files":1,"findings":[{"file":"a.ts","severity":"error","rule":"x","message":"m 1"}]});
+        assert_eq!(
+            publish(&mut db, "sqa-rsc", 0, &rsc.to_string())?["new_errors"],
+            1
+        );
+        Ok(())
+    }
+
+    /// Digits are dropped to ignore measurements, but here they are part of the name.
+    #[test]
+    #[ignore = "bug: sqa-container-lt5"]
+    fn baseline_tells_apart_modules_that_differ_in_digits() -> Result<()> {
+        let mut db = memory();
+        let import = |module: &str| {
+            script(&[&format!(
+                "componente cliente importa {module}, que solo funciona en el servidor"
+            )])
+        };
+        publish(&mut db, "sqa-rsc", 0, &import("http"))?;
+        db.accept()?;
+        assert_eq!(
+            publish(&mut db, "sqa-rsc", 0, &import("http2"))?["new_errors"],
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "bug: sqa-container-lt5"]
+    fn baseline_tells_apart_clones_of_numbered_files() -> Result<()> {
+        let mut db = memory();
+        let clone = |other: &str| {
+            json!({"statistics":{"total":{"sources":3}},"duplicates":[{"lines":9,"kind":"exact",
+                "firstFile":{"name":"a.ts","start":1,"end":9,"startLoc":{"column":0}},
+                "secondFile":{"name":other,"start":1,"end":9,"startLoc":{"column":0}}}]})
+            .to_string()
+        };
+        publish(&mut db, "sqa-jscpd", 0, &clone("page1.ts"))?;
+        db.accept()?;
+        publish(&mut db, "sqa-jscpd", 0, &clone("page2.ts"))?;
+        assert_eq!(db.findings(Some("a.ts"), None, true, true)?["total"], 1);
+        Ok(())
+    }
+
+    /// Runs `action` while another connection, as a concurrent `check`, holds the write lock.
+    fn during_a_write<T>(
+        name: &str,
+        action: impl FnOnce(&mut ResultStore) -> Result<T>,
+    ) -> Result<T> {
+        let path = std::env::temp_dir().join(format!("sqa-{name}-{}.sqlite3", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut db = ResultStore::connect(&path)?;
+        publish(&mut db, "oxlint", 1, std::str::from_utf8(REPORT)?)?;
+        let other = ResultStore::connect(&path)?;
+        other.0.execute_batch("BEGIN IMMEDIATE")?;
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            other.0.execute_batch("COMMIT").unwrap();
+        });
+        let result = action(&mut db);
+        writer.join().unwrap();
+        std::fs::remove_file(path)?;
+        result
+    }
+
+    #[test]
+    fn analyses_wait_for_a_concurrent_writer() -> Result<()> {
+        let summary = during_a_write("publish", |db| {
+            publish(db, "oxlint", 0, std::str::from_utf8(CLEAN)?)
+        })?;
+        assert_eq!(summary["generation"], 2);
+        let total = during_a_write("read", |db| db.findings(None, None, true, true))?;
+        assert_eq!(total["total"], 2);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "bug: sqa-container-ce8"]
+    fn accept_waits_for_a_concurrent_writer() -> Result<()> {
+        assert_eq!(during_a_write("accept", ResultStore::accept)?, 2);
+        Ok(())
+    }
 }

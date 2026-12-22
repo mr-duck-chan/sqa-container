@@ -106,3 +106,48 @@ fn saves_levels_per_project() {
     assert!(get(&file, Path::new("/a")).is_err());
     fs::remove_file(file).unwrap();
 }
+
+#[test]
+fn cycles_through_every_level() {
+    for (level, name, next, severity) in [
+        (Level::Summary, "summary", Level::Errors, None),
+        (Level::Errors, "errors", Level::All, Some(Some("error"))),
+        (Level::All, "all", Level::Summary, Some(None)),
+    ] {
+        assert_eq!(level.name(), name);
+        assert_eq!(level.next(), next);
+        assert_eq!(level.severity(), severity);
+    }
+}
+
+#[test]
+fn keeps_other_entries_and_refuses_to_overwrite_a_broken_file() {
+    let file = std::env::temp_dir().join(format!("sqa-profiles-edited-{}", std::process::id()));
+    let _ = fs::remove_file(&file);
+    // Forgetting a project that has no level does not create the file.
+    remove(&file, Path::new("/a")).unwrap();
+    assert!(!file.exists());
+    fs::write(&file, r#"{"/a":"loud","/a/b":"all","/n":3}"#).unwrap();
+    for (root, level) in [
+        ("/", Some(Level::Errors)),
+        ("/a", None),
+        ("/a/b", Some(Level::All)),
+        ("/n", None),
+    ] {
+        assert_eq!(get(&file, Path::new(root)).ok(), level, "{root}");
+    }
+    // Setting a valid level repairs an unknown one.
+    set(&file, Path::new("/a"), Level::Summary).unwrap();
+    remove(&file, Path::new("/n")).unwrap();
+    assert_eq!(get(&file, Path::new("/a")).unwrap(), Level::Summary);
+    assert_eq!(get(&file, Path::new("/a/b")).unwrap(), Level::All);
+    for broken in ["", "[]", "null", r#"{"/a":"all""#] {
+        fs::write(&file, broken).unwrap();
+        let error = get(&file, Path::new("/a")).unwrap_err().to_string();
+        assert!(error.contains("objeto JSON"), "{broken}: {error}");
+        assert!(set(&file, Path::new("/a"), Level::All).is_err(), "{broken}");
+        assert!(remove(&file, Path::new("/a")).is_err(), "{broken}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+    }
+    fs::remove_file(file).unwrap();
+}

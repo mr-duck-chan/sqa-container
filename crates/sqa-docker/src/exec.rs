@@ -107,3 +107,70 @@ exec "$@""#,
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{offline, scratch};
+    use futures_util::FutureExt;
+
+    #[test]
+    fn reads_lab_variables_only_from_a_regular_file() -> Result<()> {
+        let root = scratch("env");
+        let file = root.join(".env.sqa");
+        assert_eq!(lab_env(&root)?, None);
+        for text in ["", "A=1\nB=\"ñ\nx\"\r\n"] {
+            fs::write(&file, text)?;
+            assert_eq!(lab_env(&root)?.as_deref(), Some(text));
+        }
+        fs::write(&file, [b'A', b'=', 0xff])?;
+        let error = lab_env(&root).unwrap_err().to_string();
+        assert!(error.contains("no se pudo leer .env.sqa"), "{error}");
+        fs::remove_file(&file)?;
+        fs::create_dir(&file)?;
+        assert!(lab_env(&root).is_err());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn never_follows_a_linked_variables_file() -> Result<()> {
+        let root = scratch("env-link");
+        fs::write(root.join("credentials"), "TOKEN=secret")?;
+        for target in ["credentials", "missing"] {
+            std::os::unix::fs::symlink(root.join(target), root.join(".env.sqa"))?;
+            let error = lab_env(&root).unwrap_err().to_string();
+            assert!(error.contains("enlace"), "{target}: {error}");
+            // `exec` refuses before it contacts Docker.
+            let run = offline(&root)
+                .exec("sqa-build", &[], |_| Ok(()))
+                .now_or_never();
+            assert_eq!(run.unwrap().unwrap_err().to_string(), error);
+            fs::remove_file(root.join(".env.sqa"))?;
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn only_scripts_that_run_project_code_get_variables() {
+        for program in ["sqa-build", "sqa-load", "sqa-test"] {
+            assert!(WITH_ENV.contains(&program), "{program}");
+        }
+        for program in ["sqa-deps", "sqa-audit", "sqa-knip", "oxlint", "sh", "node"] {
+            assert!(!WITH_ENV.contains(&program), "{program}");
+        }
+    }
+
+    #[test]
+    fn rejects_programs_that_flock_would_read_as_options() {
+        let root = scratch("program");
+        for program in ["", "-c", "--help"] {
+            let run = offline(&root).exec(program, &[], |_| Ok(())).now_or_never();
+            let error = run.unwrap().unwrap_err().to_string();
+            assert_eq!(error, "programa inválido", "{program}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+}

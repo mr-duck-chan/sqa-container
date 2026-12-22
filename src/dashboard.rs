@@ -382,3 +382,92 @@ async fn session(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn prints_a_finding_with_its_place_and_rule() {
+        for (finding, expected, color) in [
+            (
+                json!({"severity":"error","file":"src/a.ts","line":3,"column":7,
+                    "message":"Unexpected token","rule":"no-debugger"}),
+                "error   src/a.ts:3:7 Unexpected token  no-debugger",
+                Color::Red,
+            ),
+            (
+                json!({"severity":"warning","file":"package.json","line":null,"column":null,
+                    "message":"m","rule":null}),
+                "warning package.json:?:? m  -",
+                Color::Yellow,
+            ),
+            (json!({}), "-       -:?:? -  -", Color::Yellow),
+        ] {
+            let line = detail(&finding);
+            assert_eq!(line.to_string(), expected);
+            assert_eq!(line.spans[0].style.fg, Some(color), "{expected}");
+        }
+    }
+
+    #[test]
+    fn prints_an_analyzer_summary() {
+        for (report, expected) in [
+            (
+                json!({"analyzer":"oxlint","files":12,"errors":2,"new_errors":2,"warnings":1}),
+                "oxlint · 12 archivos · 2 errores · 1 avisos",
+            ),
+            (
+                json!({"analyzer":"oxlint","files":12,"errors":3,"new_errors":1,"warnings":0}),
+                "oxlint · 12 archivos · 3 errores (1 nuevos) · 0 avisos",
+            ),
+            (
+                json!({"analyzer":"build","files":null,"errors":1,"new_errors":0,"warnings":0}),
+                "build · 1 errores (0 nuevos) · 0 avisos",
+            ),
+            (
+                json!({"analyzer":"knip","files":null,"errors":0,"new_errors":0,"warnings":4}),
+                "knip · 0 errores · 4 avisos",
+            ),
+            (json!({}), "? · 0 errores · 0 avisos"),
+        ] {
+            assert_eq!(summary(&report).to_string(), expected, "{report}");
+        }
+    }
+
+    #[test]
+    fn colors_only_counts_above_zero() {
+        let color = |report: Value, text: &str| {
+            let line = summary(&report);
+            let span = line.spans.iter().find(|s| s.content == text);
+            span.unwrap_or_else(|| panic!("{line}")).style.fg
+        };
+        let found = json!({"errors":1,"new_errors":1,"warnings":2});
+        assert_eq!(color(found.clone(), "1 errores"), Some(Color::Red));
+        assert_eq!(color(found, "2 avisos"), Some(Color::Yellow));
+        assert_eq!(color(json!({}), "0 errores"), None);
+        assert_eq!(color(json!({}), "0 avisos"), None);
+    }
+
+    #[test]
+    fn shortens_paths_only_inside_home() {
+        let home = env::home_dir().unwrap();
+        assert_eq!(shown(&home.join("projects/a b")), "~/projects/a b");
+        assert_eq!(shown(Path::new("/opt/app")), "/opt/app");
+        // A sibling whose name starts like the home directory is not inside it.
+        let mut sibling = home.clone().into_os_string();
+        sibling.push("-old/app");
+        let sibling = PathBuf::from(sibling);
+        assert_eq!(shown(&sibling), sibling.display().to_string());
+    }
+
+    #[tokio::test]
+    async fn a_project_that_cannot_be_reached_shows_why() {
+        let gone = PathBuf::from("/nonexistent/sqa-project");
+        let row = sample(&(gone, Err("docker offline".into()))).await;
+        assert_eq!(row.state, "docker offline");
+        assert!(!row.findings.is_empty());
+        assert_eq!((row.cpu.as_str(), row.ram.as_str()), ("", ""));
+    }
+}

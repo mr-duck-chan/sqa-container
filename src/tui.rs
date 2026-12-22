@@ -201,6 +201,34 @@ impl Drop for Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn text(log: &Log) -> Vec<String> {
+        log.lines.iter().map(ToString::to_string).collect()
+    }
+
+    fn numbered(count: usize) -> Log {
+        let mut log = Log::default();
+        for n in 1..=count {
+            log.push(format!("{n}\n").as_bytes());
+        }
+        log
+    }
+
+    /// The rows a user would see in a terminal of that size.
+    fn shown(log: &mut Log, width: u16, rows: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, rows)).unwrap();
+        terminal
+            .draw(|frame| frame.render_widget(log.tail(rows), frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..rows)
+            .map(|y| {
+                let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+                row.trim_end().to_owned()
+            })
+            .collect()
+    }
 
     #[test]
     fn joins_chunks_split_mid_line() {
@@ -229,5 +257,154 @@ mod tests {
         assert_eq!(log.scroll, 31 - 5);
         log.scroll(false);
         assert_eq!(log.scroll, 31 - 5 - STEP);
+    }
+
+    #[test]
+    fn splits_output_into_lines() {
+        for (chunks, expected) in [
+            (&[""][..], &[][..]),
+            (&["\n"], &[""]),
+            (&["a\n\n\nb"], &["a", "", "", "b"]),
+            (&["a", "", "b"], &["ab"]),
+            (&["a\n", "b"], &["a", "b"]),
+            (&["a", "\n", "b"], &["a", "b"]),
+            (&["a", "\n\n"], &["a", ""]),
+            (&["a\r\nb\r\n"], &["a", "b"]),
+        ] {
+            let mut log = Log::default();
+            for chunk in chunks {
+                log.push(chunk.as_bytes());
+            }
+            assert_eq!(text(&log), expected, "{chunks:?}");
+        }
+    }
+
+    #[test]
+    fn a_crlf_split_across_chunks_still_ends_the_line() {
+        let mut log = Log::default();
+        log.push(b"one\r");
+        log.push(b"\ntwo\r\n");
+        assert_eq!(shown(&mut log, 10, 2), ["one", "two"]);
+    }
+
+    #[test]
+    fn replaces_invalid_utf8() {
+        let mut log = Log::default();
+        log.push(b"a\xffb\n");
+        assert_eq!(text(&log), ["a\u{fffd}b"]);
+    }
+
+    #[test]
+    fn status_lines_never_join_program_output() {
+        let mut log = Log::default();
+        log.push(b"partial");
+        log.line("one\ntwo");
+        log.push(b"next");
+        assert_eq!(text(&log), ["partial", "one", "two", "next"]);
+        let bold = |line: &Line| {
+            line.style
+                .add_modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        };
+        assert_eq!(
+            log.lines.iter().map(bold).collect::<Vec<_>>(),
+            [false, true, true, false]
+        );
+    }
+
+    #[test]
+    fn clear_resets_the_view_and_the_open_line() {
+        let mut log = numbered(30);
+        log.push(b"open");
+        log.scroll(true);
+        log.clear();
+        assert_eq!(shown(&mut log, 5, 2), ["", ""]);
+        log.push(b"new");
+        assert_eq!(text(&log), ["new"]);
+        assert_eq!(log.scroll, 0);
+    }
+
+    #[test]
+    fn shows_the_newest_lines_that_fit() {
+        for (lines, expected) in [
+            (0, ["", "", ""]),
+            (2, ["1", "2", ""]),
+            (3, ["1", "2", "3"]),
+            (9, ["7", "8", "9"]),
+        ] {
+            assert_eq!(shown(&mut numbered(lines), 5, 3), expected, "{lines}");
+        }
+        // A terminal too small for the log must not panic.
+        let _ = numbered(3).tail(0);
+    }
+
+    #[test]
+    fn scrolls_within_the_log() {
+        let mut log = numbered(10);
+        log.scroll(false);
+        assert_eq!(shown(&mut log, 5, 4), ["7", "8", "9", "10"]);
+        log.scroll(true);
+        assert_eq!(shown(&mut log, 5, 4), ["4", "5", "6", "7"]);
+        // New output does not move what the user is reading.
+        log.push(b"11\n");
+        log.line("12");
+        assert_eq!(shown(&mut log, 5, 4), ["4", "5", "6", "7"]);
+        // Finishing an open line adds no row, so it does not move it either.
+        log.push(b"13");
+        log.push(b" end\n");
+        assert_eq!(shown(&mut log, 9, 4), ["4", "5", "6", "7"]);
+        for _ in 0..9 {
+            log.scroll(true);
+        }
+        assert_eq!(shown(&mut log, 5, 4), ["1", "2", "3", "4"]);
+        // One step down moves right away: the extra steps up were not saved.
+        log.scroll(false);
+        assert_eq!(shown(&mut log, 5, 4), ["4", "5", "6", "7"]);
+        for _ in 0..9 {
+            log.scroll(false);
+        }
+        assert_eq!(shown(&mut log, 6, 4), ["10", "11", "12", "13 end"]);
+        // A view larger than the log shows it whole, whatever the scroll was.
+        log.scroll(true);
+        assert_eq!(shown(&mut log, 5, 20)[0], "1");
+        assert_eq!(log.scroll, 0);
+    }
+
+    #[test]
+    fn a_scrolled_view_survives_dropping_old_lines() {
+        let mut log = numbered(MAX_LINES);
+        log.scroll(true);
+        let before = shown(&mut log, 6, 3);
+        for _ in 0..10 {
+            log.push(b"new\n");
+        }
+        assert_eq!(log.lines.len(), MAX_LINES);
+        assert_eq!(shown(&mut log, 6, 3), before);
+        // Once the lines being read are gone, the oldest ones left are shown.
+        log.push("late\n".repeat(MAX_LINES).as_bytes());
+        assert_eq!(shown(&mut log, 6, 3), ["late"; 3]);
+        assert_eq!(log.scroll, MAX_LINES - 3);
+    }
+
+    #[test]
+    fn cuts_long_lines_at_the_edge() {
+        let mut log = Log::default();
+        log.push("ñandú y más\nfin\n".as_bytes());
+        assert_eq!(shown(&mut log, 5, 2), ["ñandú", "fin"]);
+    }
+
+    #[test]
+    #[ignore = "bug: sqa-container-b4y"]
+    fn shows_tabs_as_space_and_hides_color_codes() {
+        for (raw, expected) in [
+            ("a\tb\n", &["a", "b"][..]),
+            ("\x1b[31mred\x1b[0m\n", &["red"]),
+        ] {
+            let mut log = Log::default();
+            log.push(raw.as_bytes());
+            let row = shown(&mut log, 20, 1).remove(0);
+            let words: Vec<&str> = row.split_whitespace().collect();
+            assert_eq!(words, expected, "{raw:?}");
+        }
     }
 }

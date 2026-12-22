@@ -421,3 +421,248 @@ fn computes_usage_like_docker_stats() {
     );
     assert_eq!(Usage::from(&ContainerStatsResponse::default()).cpu, 0.0);
 }
+
+/// A new empty directory, canonical so that it can be compared with resolved paths.
+#[cfg(test)]
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sqa-{name}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+/// A manager whose Docker does not exist, for what must be decided before contacting it.
+#[cfg(test)]
+fn offline(project: &Path) -> DockerManager {
+    let (root, name) = DockerManager::project_identity(project).unwrap();
+    let docker =
+        Docker::connect_with_http("http://127.0.0.1:1", 1, bollard::API_DEFAULT_VERSION).unwrap();
+    DockerManager { docker, root, name }
+}
+
+#[test]
+fn identifies_a_project_by_its_canonical_directory() -> Result<()> {
+    let root = scratch("identity");
+    let (app, other) = (root.join("app"), root.join("other"));
+    std::fs::create_dir(&app)?;
+    std::fs::create_dir(&other)?;
+    std::fs::write(root.join("file"), "")?;
+    let (path, name) = DockerManager::project_identity(&app)?;
+    assert_eq!(path, app);
+    // The name of every existing lab and database depends on this format.
+    let digest = Sha256::digest(app.as_os_str().as_encoded_bytes());
+    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(name, format!("sqa-{hex}"));
+    let mut aliases = vec![root.join("other/../app"), root.join("./app/")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&app, root.join("link"))?;
+        aliases.push(root.join("link"));
+    }
+    for alias in aliases {
+        assert_eq!(DockerManager::project_name(&alias)?, name, "{alias:?}");
+    }
+    assert_ne!(DockerManager::project_name(&other)?, name);
+    assert_ne!(DockerManager::project_name(&root)?, name);
+    for invalid in ["file", "missing"] {
+        assert!(
+            DockerManager::project_name(&root.join(invalid)).is_err(),
+            "{invalid}"
+        );
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(test)]
+fn node_image(version: &str) -> NodeImage {
+    let root = scratch(&format!("image-{version}"));
+    std::fs::write(root.join(".nvmrc"), version).unwrap();
+    let node = NodeImage::detect(&root).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    node
+}
+
+#[test]
+fn names_images_by_node_tag_and_build_files() {
+    let (a, b) = (node_image("22.14.0"), node_image("24.1.0"));
+    let name = image_name(&a);
+    assert_eq!(name, image_name(&a));
+    assert_ne!(name, image_name(&b));
+    let revision = name
+        .strip_prefix("sqa-lab:22.14.0-bookworm-slim-")
+        .unwrap_or_else(|| panic!("{name}"));
+    assert_eq!(revision.len(), 16);
+    assert!(revision.bytes().all(|b| b.is_ascii_hexdigit()));
+    // The revision only follows the build files.
+    assert!(image_name(&b).ends_with(revision));
+}
+
+#[test]
+fn build_context_holds_every_file_the_dockerfile_copies() {
+    let dockerfile = include_str!("../Dockerfile");
+    let copied = dockerfile
+        .lines()
+        .filter(|line| line.starts_with("COPY ") && !line.contains("--from="))
+        .flat_map(|line| {
+            let paths: Vec<_> = line.split_whitespace().skip(1).collect();
+            paths[..paths.len() - 1].to_vec()
+        });
+    let mut count = 0;
+    for source in copied {
+        count += 1;
+        assert!(
+            BUILD_FILES.iter().any(|(path, _)| *path == source),
+            "{source}"
+        );
+    }
+    // Everything but the Dockerfile itself.
+    assert_eq!(count, BUILD_FILES.len() - 1);
+}
+
+#[cfg(test)]
+fn container(image: Option<&str>, runtime: Option<&str>) -> ContainerInspectResponse {
+    ContainerInspectResponse {
+        id: Some("abc".into()),
+        config: Some(bollard::models::ContainerConfig {
+            image: image.map(Into::into),
+            env: Some(vec!["PATH=/bin".into(), "NODE_VERSION=22.14.0".into()]),
+            ..Default::default()
+        }),
+        host_config: Some(HostConfig {
+            runtime: runtime.map(Into::into),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn detects_labs_from_another_image_or_runtime() {
+    assert!(!outdated(&container(Some("new"), Some("youki")), "new"));
+    for (image, runtime) in [
+        (Some("old"), Some("youki")),
+        (None, Some("youki")),
+        (Some("new"), Some("runc")),
+        (Some("new"), None),
+    ] {
+        assert!(
+            outdated(&container(image, runtime), "new"),
+            "{image:?} {runtime:?}"
+        );
+    }
+    assert!(outdated(&ContainerInspectResponse::default(), "new"));
+}
+
+#[test]
+fn accepts_only_an_up_to_date_lab_with_the_right_node() {
+    let root = scratch("checked");
+    let manager = offline(&root);
+    let lab = || container(Some("new"), Some("youki"));
+    let check = |container, node: &str| {
+        manager
+            .checked_id(container, &node_image(node), "new")
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(check(lab(), "22"), Ok("abc".into()));
+    let error = check(container(Some("old"), Some("youki")), "22").unwrap_err();
+    assert!(error.contains("requiere recreación con new"), "{error}");
+    assert!(check(lab(), "24").unwrap_err().contains("no cumple"));
+    let nameless = ContainerInspectResponse { id: None, ..lab() };
+    assert_eq!(check(nameless, "22"), Err("contenedor sin ID".into()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn validates_the_node_version_of_an_image() {
+    let node = node_image("22.14");
+    let env = |vars: &[&str]| Some(vars.iter().map(|v| v.to_string()).collect::<Vec<_>>());
+    assert!(validate_node(&node, env(&["A=1", "NODE_VERSION=22.14.0"])).is_ok());
+    for vars in [
+        env(&["NODE_VERSION=22.15.0"]),
+        env(&["NODE_VERSION=22.11.0"]),
+        env(&["NODE_VERSION="]),
+        env(&["NODE_VERSION=latest"]),
+    ] {
+        assert!(validate_node(&node, vars.clone()).is_err(), "{vars:?}");
+    }
+    for vars in [
+        None,
+        env(&[]),
+        env(&["YARN_VERSION=1.22.0", "XNODE_VERSION=22.14.0"]),
+    ] {
+        let error = validate_node(&node, vars).unwrap_err().to_string();
+        assert_eq!(error, "imagen sin NODE_VERSION");
+    }
+}
+
+#[test]
+fn limits_the_resources_of_a_lab() {
+    let config = laboratory("sqa-test", "image".into());
+    assert_eq!(config.image.as_deref(), Some("image"));
+    assert_eq!(config.working_dir.as_deref(), Some("/workspace"));
+    assert_eq!(config.cmd.unwrap(), ["sleep", "infinity"]);
+    let host = config.host_config.unwrap();
+    assert_eq!(host.nano_cpus, Some(1_000_000_000));
+    assert_eq!(host.memory, Some(2 << 30));
+    assert_eq!(host.init, Some(true));
+    let core = &host.ulimits.unwrap()[0];
+    assert_eq!(
+        (core.name.as_deref(), core.soft, core.hard),
+        (Some("core"), Some(0), Some(0))
+    );
+    assert_ne!(host.privileged, Some(true));
+}
+
+#[test]
+fn usage_survives_incomplete_or_reset_counters() {
+    use bollard::models::{ContainerCpuStats, ContainerCpuUsage, ContainerMemoryStats};
+    let cpu = |total, system, online_cpus| {
+        Some(ContainerCpuStats {
+            cpu_usage: Some(ContainerCpuUsage {
+                total_usage: Some(total),
+                ..Default::default()
+            }),
+            system_cpu_usage: Some(system),
+            online_cpus,
+            ..Default::default()
+        })
+    };
+    let percent = |now, before| {
+        Usage::from(&ContainerStatsResponse {
+            cpu_stats: now,
+            precpu_stats: before,
+            ..Default::default()
+        })
+        .cpu
+    };
+    // Docker omits online_cpus on old daemons.
+    assert_eq!(percent(cpu(300, 2_000, None), cpu(100, 1_000, None)), 20.0);
+    // The first sample has no previous one.
+    assert_eq!(percent(cpu(500, 1_000, Some(2)), None), 100.0);
+    // A restarted container starts counting from zero.
+    assert_eq!(percent(cpu(10, 2_000, None), cpu(100, 1_000, None)), 0.0);
+    assert_eq!(percent(cpu(300, 1_000, None), cpu(100, 2_000, None)), 0.0);
+
+    let memory = |usage, stats: &[(&str, u64)]| {
+        Usage::from(&ContainerStatsResponse {
+            memory_stats: Some(ContainerMemoryStats {
+                usage,
+                stats: Some(stats.iter().map(|(k, v)| (k.to_string(), *v)).collect()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .memory
+    };
+    assert_eq!(memory(Some(500), &[("total_inactive_file", 200)]), 300);
+    assert_eq!(
+        memory(
+            Some(500),
+            &[("total_inactive_file", 200), ("inactive_file", 50)]
+        ),
+        450
+    );
+    assert_eq!(memory(Some(500), &[("inactive_file", 900)]), 0);
+    assert_eq!(memory(Some(500), &[("anon", 100)]), 500);
+    assert_eq!(memory(None, &[]), 0);
+}

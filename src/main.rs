@@ -298,6 +298,7 @@ async fn main() -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqa_container::ANALYZERS;
 
     #[test]
     fn selects_analyzers() {
@@ -315,5 +316,80 @@ mod tests {
         );
         assert_eq!(names(true, &["test"], &[]), ["test"]);
         assert!(!names(false, &[], &["load"]).contains(&"load"));
+    }
+
+    fn selected(watch: bool, only: &[&str], skip: &[&str]) -> Vec<&'static str> {
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        select(analyzers(false), watch, &list(only), &list(skip))
+            .iter()
+            .map(|job| analyzer(&job.program).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn combines_watch_only_and_skip() {
+        let all = ANALYZERS.map(|(_, name)| name);
+        let watched = ["oxlint", "jscpd", "knip", "secretlint", "rsc"];
+        for (watch, only, skip, expected) in [
+            (false, &[][..], &[][..], &all[..]),
+            (true, &[], &[], &watched),
+            // Skipping what `watch` already leaves out changes nothing.
+            (true, &[], &NOT_WATCHED, &watched),
+            (true, &[], &watched, &[]),
+            (false, &[], &all, &[]),
+            (false, &[], &["load", "load"], &all[..9]),
+            // The run order is SQA's, not the one in the list, and repeats run once.
+            (false, &["load", "build", "load"], &[], &["build", "load"]),
+            (true, &["load", "oxlint"], &[], &["oxlint", "load"]),
+            (
+                true,
+                &NOT_WATCHED,
+                &[],
+                &["audit", "test", "deps", "build", "load"],
+            ),
+            (false, &all, &[], &all),
+        ] {
+            assert_eq!(
+                selected(watch, only, skip),
+                expected,
+                "{watch} {only:?} {skip:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn runs_every_published_analyzer_once_with_build_before_load() {
+        // `select` panics on a program that `analyzer` does not know.
+        assert_eq!(selected(false, &[], &[]), ANALYZERS.map(|(_, name)| name));
+        for name in NOT_WATCHED {
+            assert!(ANALYZERS.iter().any(|(_, n)| *n == name), "{name}");
+        }
+        let programs: Vec<_> = analyzers(true).into_iter().map(|j| j.program).collect();
+        let at = |name: &str| programs.iter().position(|p| p == name).unwrap();
+        assert!(at("sqa-build") < at("sqa-load"));
+        assert_eq!(programs.last().unwrap(), "sqa-load");
+        for job in analyzers(false) {
+            assert_eq!(job.source, Source::OnDemand, "{}", job.program);
+            assert!(!job.background, "{}", job.program);
+        }
+    }
+
+    #[test]
+    fn type_check_only_changes_oxlint() {
+        let (plain, typed) = (analyzers(false), analyzers(true));
+        assert_eq!(plain[1..], typed[1..]);
+        for (jobs, expected) in [(&plain, false), (&typed, true)] {
+            let args = &jobs[0].args;
+            for flag in ["--type-aware", "--type-check"] {
+                assert_eq!(args.iter().any(|a| a == flag), expected, "{args:?}");
+            }
+            assert!(
+                args.windows(2)
+                    .any(|w| w == ["--ignore-pattern", "**/node_modules/**"])
+            );
+            assert!(args.windows(2).any(|w| w == ["--format", "json"]));
+            // The path goes last, after every flag.
+            assert_eq!(args.last().unwrap(), ".");
+        }
     }
 }

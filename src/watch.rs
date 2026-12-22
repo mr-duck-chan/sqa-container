@@ -188,8 +188,9 @@ mod tests {
     use super::*;
     use notify::{
         EventKind,
-        event::{AccessKind, Flag, ModifyKind},
+        event::{AccessKind, CreateKind, Flag, ModifyKind, RemoveKind, RenameMode},
     };
+    use std::time::Instant;
 
     #[test]
     fn checks_both_rename_paths_and_ignores_reads() {
@@ -204,5 +205,105 @@ mod tests {
             &Event::new(EventKind::Other).set_flag(Flag::Rescan),
             root
         ));
+    }
+
+    #[test]
+    fn reacts_only_to_synced_paths() {
+        let root = Path::new("/project");
+        for (path, expected) in [
+            ("/project", true),
+            ("/project/src/a.ts", true),
+            ("/project/.gitignore", true),
+            ("/project/.environment", true),
+            ("/project/src/.git-keep", true),
+            ("/project/env", true),
+            ("/project/.git/index", false),
+            ("/project/packages/a/.git/HEAD", false),
+            ("/project/node_modules", false),
+            ("/project/.env", false),
+            ("/project/apps/web/.env.local", false),
+            ("/project/.beads/db", false),
+            ("/project/.codegraph/index", false),
+            ("/project/.npmrc", false),
+            ("/project/.ssh/key", false),
+            ("/project/.aws/credentials", false),
+            ("/other/src/a.ts", false),
+            // Same prefix as text, but a sibling directory.
+            ("/project-2/src/a.ts", false),
+            ("src/a.ts", false),
+        ] {
+            let event = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path.into());
+            assert_eq!(relevant(&event, root), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn reacts_to_every_kind_of_change_but_not_to_access() {
+        let root = Path::new("/project");
+        for (kind, expected) in [
+            (EventKind::Any, true),
+            (EventKind::Other, true),
+            (EventKind::Create(CreateKind::File), true),
+            (EventKind::Remove(RemoveKind::Folder), true),
+            (EventKind::Modify(ModifyKind::Name(RenameMode::From)), true),
+            (EventKind::Access(AccessKind::Any), false),
+            (EventKind::Access(AccessKind::Read), false),
+        ] {
+            let event = Event::new(kind).add_path(root.join("a.ts"));
+            assert_eq!(relevant(&event, root), expected, "{kind:?}");
+            // Without paths there is nothing to look at.
+            assert!(!relevant(&Event::new(kind), root), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn one_synced_path_is_enough() {
+        let root = Path::new("/project");
+        let ignored = Event::new(EventKind::Modify(ModifyKind::Any))
+            .add_path("/other/a".into())
+            .add_path(root.join(".git/index"));
+        assert!(!relevant(&ignored, root));
+        assert!(relevant(&ignored.add_path(root.join("a.ts")), root));
+        // The system dropped events, so the paths it does report prove nothing.
+        let rescan = Event::new(EventKind::Access(AccessKind::Any))
+            .add_path(root.join(".git"))
+            .set_flag(Flag::Rescan);
+        assert!(relevant(&rescan, root));
+    }
+
+    #[tokio::test]
+    async fn groups_a_burst_into_one_change() -> Result<()> {
+        let (tx, mut events) = watch::channel(());
+        let started = Instant::now();
+        let burst = async {
+            for _ in 0..4 {
+                tx.send(()).unwrap();
+                tokio::time::sleep(QUIET / 5).await;
+            }
+            Instant::now()
+        };
+        let (changed, last) = tokio::join!(
+            async {
+                changes(&mut events).await?;
+                Result::Ok(Instant::now())
+            },
+            burst
+        );
+        assert!(changed? > last, "no esperó al final de la ráfaga");
+        assert!(started.elapsed() >= QUIET);
+        // The burst is consumed; only another edit wakes it again.
+        assert!(timeout(QUIET * 2, changes(&mut events)).await.is_err());
+        tx.send(())?;
+        assert!(timeout(QUIET * 8, changes(&mut events)).await?.is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fails_when_the_watcher_is_gone() {
+        let (tx, mut events) = watch::channel(());
+        tx.send(()).unwrap();
+        let (changed, ()) = tokio::join!(changes(&mut events), async move { drop(tx) });
+        assert!(changed.is_err());
+        assert!(changes(&mut events).await.is_err());
     }
 }

@@ -87,7 +87,7 @@ impl NodeImage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstest::rstest;
+    use rstest::{Context, rstest};
 
     #[test]
     fn detects_versions_in_project_order() -> Result<()> {
@@ -148,5 +148,100 @@ mod tests {
         assert!(image.validate("20.9.0").is_err());
         assert!(image.validate("22.0.0").is_err());
         assert!(NodeImage::parse("bad/tag").is_err());
+    }
+
+    /// The tag detected in a project holding only these files.
+    fn detect(name: &str, files: &[(&str, &str)]) -> std::result::Result<String, String> {
+        let root = crate::scratch(&format!("node-{name}"));
+        for (file, text) in files {
+            fs::write(root.join(file), text).unwrap();
+        }
+        let node = NodeImage::detect(&root);
+        fs::remove_dir_all(root).unwrap();
+        node.map(|n| n.tag.replace("-bookworm-slim", ""))
+            .map_err(|e| e.to_string())
+    }
+
+    #[rstest]
+    #[case::crlf(&[(".nvmrc", "v22.14.0\r\n")], "22.14.0")]
+    #[case::inline_comment(&[(".nvmrc", "\n  22.14 # la de producción\n20\n")], "22.14")]
+    #[case::nvmrc_first(&[("package.json", r#"{"engines":{"node":"24"}}"#), (".node-version", "20"), (".nvmrc", "22")], "22")]
+    #[case::node_version_second(&[("package.json", r#"{"engines":{"node":"24"}}"#), (".node-version", "20")], "20")]
+    #[case::no_engines(&[("package.json", r#"{"name":"app"}"#)], "lts")]
+    #[case::other_engines(&[("package.json", r#"{"engines":{"npm":">=10"}}"#)], "lts")]
+    #[case::legacy_engines(&[("package.json", r#"{"engines":["node >= 20"]}"#)], "lts")]
+    #[case::unused_package(&[(".nvmrc", "22"), ("package.json", "{")], "22")]
+    fn detects(#[case] files: &[(&str, &str)], #[case] expected: &str, #[context] ctx: Context) {
+        let name = ctx.description.unwrap();
+        assert_eq!(detect(name, files).as_deref(), Ok(expected));
+    }
+
+    #[rstest]
+    #[case::comments(&[(".nvmrc", "# pendiente\n\n"), (".node-version", "22")], ".nvmrc está vacío")]
+    #[case::blank_node_version(&[(".node-version", " \n")], ".node-version está vacío")]
+    #[case::number(&[("package.json", r#"{"engines":{"node":22}}"#)], "engines.node debe ser texto")]
+    #[case::null(&[("package.json", r#"{"engines":{"node":null}}"#)], "engines.node debe ser texto")]
+    #[case::malformed(&[("package.json", "{")], "EOF")]
+    #[case::unsupported(&[("package.json", r#"{"engines":{"node":"^18"}}"#)], "Node ^18 no soportado")]
+    fn refuses(#[case] files: &[(&str, &str)], #[case] expected: &str, #[context] ctx: Context) {
+        let error = detect(ctx.description.unwrap(), files).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+
+    #[test]
+    #[ignore = "bug: sqa-container-3og"]
+    fn reads_a_package_with_a_byte_order_mark() {
+        let package = "\u{feff}{\"engines\":{\"node\":\"22\"}}";
+        assert_eq!(
+            detect("bom", &[("package.json", package)]).as_deref(),
+            Ok("22")
+        );
+    }
+
+    #[rstest]
+    #[case("22.x", "22")]
+    #[case("22.*", "22")]
+    #[case("x", "20")]
+    #[case("=22.14.0", "22")]
+    #[case("~22.14.0", "22")]
+    #[case("20 - 22", "20")]
+    #[case("v22 || v24", "22")]
+    #[case(">= 22", "22")]
+    #[case(">=20.0.0 <23", "20")]
+    #[case(">20", "22")]
+    #[case("<=22", "20")]
+    #[case(" v24 ", "24")]
+    #[case("node", "current")]
+    #[case("*", "lts")]
+    fn selects_the_lowest_major_of_a_range(#[case] spec: &str, #[case] expected: &str) {
+        assert_eq!(
+            NodeImage::parse(spec).unwrap().tag,
+            format!("{expected}-bookworm-slim")
+        );
+    }
+
+    #[rstest]
+    #[case("lts/jod", "22")]
+    #[case("lts/krypton", "24")]
+    #[ignore = "bug: sqa-container-20u"]
+    fn selects_named_lts_lines(#[case] spec: &str, #[case] expected: &str) {
+        let tag = NodeImage::parse(spec)
+            .map(|n| n.tag)
+            .map_err(|e| e.to_string());
+        assert_eq!(tag, Ok(format!("{expected}-bookworm-slim")));
+    }
+
+    #[test]
+    fn keeps_the_requested_precision_when_validating() {
+        let minor = NodeImage::parse("22.14").unwrap();
+        assert!(minor.validate("22.14.3").is_ok());
+        assert!(minor.validate("22.15.0").is_err());
+        let exact = NodeImage::parse("v22.14.0").unwrap();
+        assert!(exact.validate("22.14.0").is_ok());
+        let error = exact.validate("22.14.1").unwrap_err().to_string();
+        assert!(error.contains(".nvmrc"), "{error}");
+        for version in ["", "latest", "22"] {
+            assert!(exact.validate(version).is_err(), "{version}");
+        }
     }
 }

@@ -259,4 +259,138 @@ mod tests {
         fs::remove_dir_all(&root)?;
         Ok(())
     }
+
+    #[test]
+    fn truncates_only_past_the_limit() -> Result<()> {
+        let db = ResultStore::connect(Path::new(":memory:"))?;
+        for (id, (stdout, stderr, truncated)) in [
+            (0, 0, false),
+            (MAX_BYTES, 0, false),
+            (MAX_BYTES, MAX_BYTES, false),
+            (MAX_BYTES + 1, 0, true),
+            (0, MAX_BYTES + 1, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut capture = Capture::default();
+            capture.push(&Output::Stdout(&vec![b'o'; stdout]));
+            capture.push(&Output::Stderr(&vec![b'e'; stderr]));
+            // Empty chunks after a full buffer lose nothing.
+            capture.push(&Output::Stdout(b""));
+            db.save(&job(), &Ok(0), Duration::ZERO, capture)?;
+            let row = db.get(id as i64 + 1)?;
+            assert_eq!(row["truncated"], truncated, "{stdout} {stderr}");
+            assert_eq!(row["stdout"], "o".repeat(stdout.min(MAX_BYTES)));
+            assert_eq!(row["stderr"], "e".repeat(stderr.min(MAX_BYTES)));
+        }
+        Ok(())
+    }
+
+    /// The README promises text for UTF-8 output; only the preview limit splits this one.
+    #[test]
+    #[ignore = "bug: sqa-container-amw"]
+    fn text_cut_at_the_limit_is_still_text() -> Result<()> {
+        let db = ResultStore::connect(Path::new(":memory:"))?;
+        let mut capture = Capture::default();
+        // One ASCII byte leaves the two-byte `ñ` across the limit.
+        capture.push(&Output::Stdout(
+            format!("a{}", "ñ".repeat(MAX_BYTES / 2)).as_bytes(),
+        ));
+        db.save(&job(), &Ok(0), Duration::ZERO, capture)?;
+        let row = db.get(1)?;
+        assert_eq!(row["truncated"], true);
+        let text = row["stdout"].as_str().expect("stdout es texto UTF-8");
+        assert!(text.starts_with("aññ"));
+        Ok(())
+    }
+
+    #[test]
+    fn records_the_origin_of_each_job() -> Result<()> {
+        let db = ResultStore::connect(Path::new(":memory:"))?;
+        let save = |source, background| {
+            let job = Job {
+                source,
+                background,
+                ..job()
+            };
+            db.save(&job, &Ok(0), Duration::ZERO, Capture::default())
+        };
+        save(Source::OnDemand, true)?;
+        save(Source::Continuous { generation: 0 }, false)?;
+        assert!(save(Source::Commit { sha: "abc".into() }, false).is_err());
+        let rows = db.recent()?;
+        assert_eq!(rows.len(), 2);
+        for (row, source, generation, background) in [
+            (&rows[0], "continuous", json!(0), false),
+            (&rows[1], "on_demand", Value::Null, true),
+        ] {
+            assert_eq!(row["source"], source);
+            assert_eq!(row["generation"], generation);
+            assert_eq!(row["background"], background);
+            assert_eq!(row["program"], "node");
+            assert!(row["finished_at"].as_str().unwrap().ends_with('Z'));
+        }
+        for id in [0, -1, 3, i64::MIN, i64::MAX] {
+            assert!(db.get(id).is_err(), "{id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn processes_share_a_new_database() -> Result<()> {
+        let path = env::temp_dir().join(format!("sqa-shared-{}.sqlite3", std::process::id()));
+        let _ = fs::remove_file(&path);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let db = ResultStore::connect(&path).unwrap();
+                    for _ in 0..5 {
+                        db.save(&job(), &Ok(0), Duration::ZERO, Capture::default())
+                            .unwrap();
+                        db.begin("oxlint").unwrap();
+                    }
+                });
+            }
+        });
+        let db = ResultStore::connect(&path)?;
+        assert_eq!(db.recent()?[0]["id"], 40);
+        assert_eq!(db.begin("oxlint")?, 41);
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_each_shadcn_ui_layout() -> Result<()> {
+        let root = env::temp_dir().join(format!("sqa-layouts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["src/both/ui", "both/ui", "src/only", "lib/ui"] {
+            fs::create_dir_all(root.join(dir))?;
+        }
+        fs::write(root.join("lib/file"), "")?;
+        for (config, expected) in [
+            (r#"{"aliases":{"ui":"@/both/ui"}}"#, Some("src/both/ui/")),
+            (r#"{"aliases":{"ui":"~/lib/ui"}}"#, Some("lib/ui/")),
+            (r#"{"aliases":{"ui":"lib/ui"}}"#, Some("lib/ui/")),
+            (r#"{"aliases":{"ui":"src/only"}}"#, Some("src/only/")),
+            (
+                r#"{"aliases":{"ui":"@/only","components":"@/both"}}"#,
+                Some("src/only/"),
+            ),
+            (r#"{"aliases":{"components":"~/lib"}}"#, Some("lib/ui/")),
+            (r#"{"aliases":{"ui":"@/missing"}}"#, None),
+            (r#"{"aliases":{"ui":"@/lib/file"}}"#, None),
+            (r#"{"aliases":{"ui":3}}"#, None),
+            (r#"{"aliases":{}}"#, None),
+            ("{}", None),
+            ("[]", None),
+            ("{ not json", None),
+            ("", None),
+        ] {
+            fs::write(root.join("components.json"), config)?;
+            assert_eq!(vendored(&root), Vec::from_iter(expected), "{config}");
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }

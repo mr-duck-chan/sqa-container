@@ -187,3 +187,200 @@ fn manifest_filters_local_files_and_detects_same_size_edits() -> Result<()> {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch;
+    use bollard::errors::Error;
+    use futures_util::{FutureExt, stream};
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(".git", true)]
+    #[case(".beads/issues.db", true)]
+    #[case(".codegraph/index", true)]
+    #[case("packages/web/node_modules/react/index.js", true)]
+    #[case(".npmrc", true)]
+    #[case("packages/web/.npmrc", true)]
+    #[case(".ssh/id_ed25519", true)]
+    #[case(".aws/credentials", true)]
+    #[case(".env", true)]
+    #[case("apps/api/.env", true)]
+    #[case(".env.local", true)]
+    #[case(".env.sqa", true)]
+    #[case(".env.example", true)]
+    #[case("", false)]
+    #[case(".gitignore", false)]
+    #[case(".github/workflows/ci.yml", false)]
+    #[case(".environment", false)]
+    #[case(".envrc", false)]
+    #[case("my.env", false)]
+    #[case("env", false)]
+    #[case("src/node_modules.ts", false)]
+    #[case("src/aws/client.ts", false)]
+    fn excludes(#[case] path: &str, #[case] expected: bool) {
+        assert_eq!(excluded(Path::new(path)), expected);
+    }
+
+    /// Creates the files, with their folders, and returns the sorted manifest names.
+    fn names(root: &Path, files: &[(&str, &str)]) -> Result<Vec<String>> {
+        for (name, text) in files {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, text)?;
+        }
+        let mut names: Vec<_> = manifest(root)?.into_iter().map(|e| e.0).collect();
+        names.sort();
+        Ok(names)
+    }
+
+    #[test]
+    fn manifest_honors_nested_gitignore_and_keeps_hidden_files() -> Result<()> {
+        let root = scratch("manifest-ignore");
+        let found = names(
+            &root,
+            &[
+                (".gitignore", "*.log\n!keep.log\n/dist/\n"),
+                ("debug.log", ""),
+                ("keep.log", ""),
+                ("dist/app.js", ""),
+                ("web/dist/app.js", ""),
+                ("web/.gitignore", "cache/\n*.tmp\n"),
+                ("web/cache/x", ""),
+                ("web/a.tmp", ""),
+                ("a.tmp", ""),
+                (".github/ci.yml", ""),
+                ("web/node_modules/react/index.js", ""),
+                ("web/.env", ""),
+                ("ñ/un archivo.ts", ""),
+            ],
+        )?;
+        assert_eq!(
+            found,
+            [
+                ".github/ci.yml",
+                ".gitignore",
+                "a.tmp",
+                "keep.log",
+                "web/.gitignore",
+                "web/dist/app.js",
+                "ñ/un archivo.ts",
+            ]
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// The README lists what sync leaves out: ripgrep's `.ignore` is not there.
+    #[test]
+    #[ignore = "bug: sqa-container-3gf"]
+    fn manifest_keeps_files_that_only_a_search_tool_ignores() -> Result<()> {
+        let root = scratch("manifest-dot-ignore");
+        let found = names(
+            &root,
+            &[(".ignore", "fixtures/\n"), ("fixtures/a.json", "{}")],
+        )?;
+        fs::remove_dir_all(root)?;
+        assert_eq!(found, [".ignore", "fixtures/a.json"]);
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_describes_each_file() -> Result<()> {
+        let root = scratch("manifest-entries");
+        assert!(manifest(&root)?.is_empty());
+        names(&root, &[("empty", ""), ("binary", "\0\u{1}abc")])?;
+        let mut files = manifest(&root)?;
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                (
+                    "binary".into(),
+                    Sha256::digest(b"\0\x01abc").into(),
+                    false,
+                    5
+                ),
+                ("empty".into(), Sha256::digest(b"").into(), false, 0),
+            ]
+        );
+        fs::remove_dir_all(&root)?;
+        assert!(manifest(&root).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_skips_links_and_records_the_executable_bit() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = scratch("manifest-links");
+        names(&root, &[("project/src/run", ""), ("outside/secret", "x")])?;
+        let project = root.join("project");
+        symlink(root.join("outside"), project.join("folder"))?;
+        symlink(root.join("outside/secret"), project.join("file"))?;
+        symlink(root.join("missing"), project.join("broken"))?;
+        symlink(&project, project.join("src/loop"))?;
+        for (mode, executable) in [(0o644, false), (0o755, true), (0o744, true), (0o600, false)] {
+            fs::set_permissions(project.join("src/run"), fs::Permissions::from_mode(mode))?;
+            let files = manifest(&project)?;
+            assert_eq!(files.len(), 1, "{files:?}");
+            assert_eq!((files[0].0.as_str(), files[0].2), ("src/run", executable));
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_fails_on_a_file_it_cannot_read() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("manifest-unreadable");
+        names(&root, &[("private", "x")])?;
+        fs::set_permissions(root.join("private"), fs::Permissions::from_mode(0o000))?;
+        // root reads anything.
+        let readable = fs::read(root.join("private")).is_ok();
+        assert_eq!(manifest(&root).is_ok(), readable);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    fn reply(
+        frames: Vec<std::result::Result<LogOutput, Error>>,
+    ) -> (std::result::Result<String, String>, usize) {
+        let mut frames = stream::iter(frames);
+        let bytes = response(&mut frames).now_or_never().unwrap();
+        let bytes = bytes.map(|b| String::from_utf8(b).unwrap());
+        (bytes.map_err(|e| e.to_string()), frames.size_hint().0)
+    }
+
+    #[test]
+    fn response_joins_frames_up_to_the_end_of_the_line() {
+        let out = |text: &str| {
+            Ok(LogOutput::StdOut {
+                message: text.to_owned().into(),
+            })
+        };
+        let err = |text: &str| {
+            Ok(LogOutput::StdErr {
+                message: text.to_owned().into(),
+            })
+        };
+        let (bytes, left) = reply(vec![out("[0,"), out(""), out("12]"), out("\n"), out("3\n")]);
+        assert_eq!((bytes, left), (Ok("[0,12]\n".into()), 1));
+        // sync.cjs reports its failures on stderr, maybe after part of an answer.
+        let (bytes, _) = reply(vec![out("[0"), err("Enlace en el destino"), out("]\n")]);
+        assert_eq!(bytes, Err("Enlace en el destino".into()));
+        // `flock -n` exits silently when the volume is busy.
+        for frames in [vec![], vec![out("[0,12]")]] {
+            let error = reply(frames).0.unwrap_err();
+            assert!(error.contains("sin respuesta del laboratorio"), "{error}");
+        }
+        let lost = Error::DockerResponseServerError {
+            status_code: 500,
+            message: "conexión perdida".into(),
+        };
+        let error = reply(vec![out("["), Err(lost)]).0.unwrap_err();
+        assert!(error.contains("conexión perdida"), "{error}");
+    }
+}

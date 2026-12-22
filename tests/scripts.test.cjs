@@ -150,9 +150,7 @@ test('deps: finds duplicates in the isolated layout Bun uses for workspaces', {
     assert.deepEqual(rules(await report('sqa-deps.cjs', root)), ['duplicate-dependency']);
 });
 
-test('deps: points at the dependency, not at a script with the same name', {
-    todo: 'bug: sqa-container-6cn',
-}, async t => {
+test('deps: points at the dependency, not at a script with the same name', async t => {
     const root = project(t, {
         'package.json': JSON.stringify({ scripts: { next: 'next dev' }, dependencies: { next: '15' } }, null, 2),
         'node_modules/next/data': 11 * MB,

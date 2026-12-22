@@ -11,10 +11,11 @@ const done = () => console.log(JSON.stringify({ files: null, findings }));
 if (!fs.existsSync('package.json') || !fs.existsSync('node_modules')) return done();
 const text = fs.readFileSync('package.json', 'utf8');
 const manifest = JSON.parse(text);
-const lines = text.split('\n');
+// From the section that lists the package: a script can have the same name.
 const lineOf = name => {
-    const i = lines.findIndex(l => l.includes(JSON.stringify(name) + ':'));
-    return i < 0 ? null : i + 1;
+    const section = Object.hasOwn(manifest.dependencies ?? {}, name) ? 'dependencies' : 'devDependencies';
+    const at = text.indexOf(JSON.stringify(name) + ':', text.indexOf(`"${section}":`));
+    return at < 0 ? null : text.slice(0, at).split('\n').length;
 };
 const warn = (name, rule, message) =>
     findings.push({ file: 'package.json', line: lineOf(name), column: null, severity: 'warning', rule, message });

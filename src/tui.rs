@@ -1,3 +1,4 @@
+use anstream::adapter::StripBytes;
 use crossterm::{
     event::{
         DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEventKind,
@@ -36,18 +37,39 @@ pub struct Log {
     open: bool,
     /// Lines hidden below the view; 0 follows new output.
     scroll: usize,
+    /// Remembers a color code split across chunks.
+    codes: StripBytes,
 }
 
 impl Log {
     pub fn push(&mut self, bytes: &[u8]) {
         // shortcut: a UTF-8 character split across chunks shows as U+FFFD.
         for piece in String::from_utf8_lossy(bytes).split_inclusive('\n') {
-            let text = piece.trim_end_matches(['\n', '\r']).to_owned();
+            // Stripped after decoding because `StripBytes` drops invalid bytes.
+            let plain: Vec<u8> = self
+                .codes
+                .strip_next(piece.as_bytes())
+                .flatten()
+                .copied()
+                .collect();
+            // shortcut: a tab is four spaces, align it to tab stops if tables look uneven.
+            let text = String::from_utf8_lossy(&plain)
+                .trim_end_matches(['\n', '\r'])
+                .replace('\t', "    ");
+            let ended = piece.ends_with('\n');
+            // A chunk with only color codes must not open an empty line.
+            if text.is_empty() && !ended {
+                continue;
+            }
             match self.lines.back_mut() {
                 Some(last) if self.open => last.push_span(text),
                 _ => self.add(Line::raw(text)),
             }
-            self.open = !piece.ends_with('\n');
+            self.open = !ended;
+            if ended {
+                // An unfinished code must not hide the lines after it.
+                self.codes = StripBytes::default();
+            }
         }
     }
 
@@ -60,6 +82,7 @@ impl Log {
 
     pub fn styled(&mut self, line: Line<'static>) {
         self.open = false;
+        self.codes = StripBytes::default();
         self.add(line);
     }
 
@@ -394,7 +417,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug: sqa-container-b4y"]
     fn shows_tabs_as_space_and_hides_color_codes() {
         for (raw, expected) in [
             ("a\tb\n", &["a", "b"][..]),
@@ -406,5 +428,28 @@ mod tests {
             let words: Vec<&str> = row.split_whitespace().collect();
             assert_eq!(words, expected, "{raw:?}");
         }
+    }
+
+    #[test]
+    fn hides_codes_split_across_chunks() {
+        let mut log = Log::default();
+        for chunk in ["a\x1b[3", "1mred\x1b", "[0m", "\tb\n"] {
+            log.push(chunk.as_bytes());
+        }
+        assert_eq!(text(&log), ["ared    b"]);
+        // Codes alone add no row, not even an empty one.
+        log.push(b"\x1b[0m");
+        assert_eq!(text(&log), ["ared    b"]);
+    }
+
+    #[test]
+    fn an_unfinished_code_hides_only_its_line() {
+        let mut log = Log::default();
+        log.push(b"\x1b]0;title\none\n");
+        log.push(b"\x1b[31\n");
+        log.push(b"two\n\x1b]0;title");
+        log.line("SQA: done");
+        log.push(b"three\n");
+        assert_eq!(text(&log), ["", "one", "", "two", "SQA: done", "three"]);
     }
 }

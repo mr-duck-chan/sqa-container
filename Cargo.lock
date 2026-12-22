@@ -1644,6 +1644,7 @@ dependencies = [
 name = "sqa-container"
 version = "0.1.0"
 dependencies = [
+ "anstream",
  "clap",
  "crossterm",
  "futures-util",

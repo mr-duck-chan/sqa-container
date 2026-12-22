@@ -7,7 +7,6 @@ const { spawn } = require('node:child_process');
 
 // shortcut: fixed port, route, duration and floor; read them from package.json if projects need others.
 const PORT = 3000;
-const TARGET = `http://127.0.0.1:${PORT}/`;
 const DURATION = 10;
 const MIN_RPS = 100;
 const STARTUP_MS = 60_000;
@@ -17,12 +16,14 @@ const findings = [];
 const done = () => console.log(JSON.stringify({ files: null, findings }));
 const warn = (rule, message) =>
     findings.push({ file: 'package.json', line: null, column: null, severity: 'warning', rule, message });
-const listening = () =>
+const connects = host =>
     new Promise(resolve => {
-        const socket = net.connect(PORT, '127.0.0.1');
+        const socket = net.connect(PORT, host);
         socket.once('connect', () => (socket.destroy(), resolve(true)));
         socket.once('error', () => resolve(false));
     });
+// The loopback host that answers on PORT, as written in a URL: `localhost` may be either address.
+const listening = async () => ((await connects('127.0.0.1')) ? '127.0.0.1' : (await connects('::1')) ? '[::1]' : null);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function main() {
@@ -43,7 +44,8 @@ async function main() {
     server.on('exit', code => (exited = code ?? 'señal'));
     try {
         const deadline = Date.now() + STARTUP_MS;
-        while (!(await listening())) {
+        let host;
+        while (!(host = await listening())) {
             if (exited !== null || Date.now() > deadline) {
                 const why = exited !== null ? `terminó con ${exited}` : `no escuchó en ${STARTUP_MS / 1000} s`;
                 warn('load-start-failed', `\`bun run start\` con PORT=${PORT} ${why}; ¿falta compilar o alguna variable en \`.env.sqa\`?`);
@@ -52,7 +54,7 @@ async function main() {
             await sleep(250);
         }
         const autocannon = require(`${TOOLS}/autocannon`);
-        const r = await autocannon({ url: TARGET, duration: DURATION, connections: 10 });
+        const r = await autocannon({ url: `http://${host}:${PORT}/`, duration: DURATION, connections: 10 });
         const rps = Math.round(r.requests.average);
         console.error(`sqa-load: GET / ${rps} req/s, p99 ${r.latency.p99} ms, ${r.non2xx} no 2xx, ${r.errors} errores`);
         if (r.requests.total === 0 || r.errors > 0)

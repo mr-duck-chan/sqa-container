@@ -522,7 +522,7 @@ fn an_unreadable_package_does_not_pass_the_tests() {
 }
 
 #[test]
-#[ignore = "bug: sqa-container-ups"]
+#[ignore = "requires Docker with youki"]
 fn load_test_reaches_a_server_bound_to_localhost() {
     let package = json!({"scripts": {"start": "node server.js"}}).to_string();
     let server =

@@ -442,23 +442,24 @@ test('env: a killed or missing program is a failure', async t => {
 
 // sqa-load: port 3000 is fixed, so these run one after another and skip if something already uses it.
 
-const listening = () =>
+const connects = host =>
     new Promise(resolve => {
-        const socket = net.connect(3000, '127.0.0.1');
+        const socket = net.connect(3000, host);
         socket.once('connect', () => (socket.destroy(), resolve(true)));
         socket.once('error', () => resolve(false));
     });
+const listening = async () => (await connects('127.0.0.1')) || connects('::1');
 
 const GOOD = { requests: { average: 500, total: 5000 }, latency: { p99: 4 }, non2xx: 0, errors: 0 };
 
 /** Runs sqa-load with a fake autocannon that records its options and returns `result`. */
-async function load(t, start, result = GOOD) {
+async function load(t, start, result = GOOD, host = '127.0.0.1') {
     const root = project(t, {
         'package.json': '{"scripts":{"start":"x"}}',
         'server.js': `
             require('fs').writeFileSync('server-env', process.env.PORT + ' ' + process.env.NODE_ENV);
             console.log('server noise');
-            require('http').createServer((_, res) => res.end('ok')).listen(process.env.PORT, '127.0.0.1');
+            require('http').createServer((_, res) => res.end('ok')).listen(process.env.PORT, '${host}');
             setTimeout(() => (require('fs').writeFileSync('survived', ''), process.exit()), 5000);`,
         'tools/autocannon/index.js': `module.exports = async options => {
             require('fs').writeFileSync('autocannon', JSON.stringify(options));
@@ -511,6 +512,13 @@ loadTest('load: measures a healthy server and stops it', async t => {
     assert.equal(read('bun-args'), 'run start\n');
     assert.equal(read('server-env'), '3000 production');
     assert.deepEqual(JSON.parse(read('autocannon')), { url: 'http://127.0.0.1:3000/', duration: 10, connections: 10 });
+});
+
+loadTest('load: measures a server that only listens on IPv6', async t => {
+    const { code, stdout, stderr, read } = await load(t, SERVE, GOOD, '::1');
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(JSON.parse(stdout), { files: null, findings: [] });
+    assert.equal(JSON.parse(read('autocannon')).url, 'http://[::1]:3000/');
 });
 
 loadTest('load: warns when the server exits before listening', async t => {

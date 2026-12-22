@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
 
 const SCRIPT = fs.readFileSync(path.join(__dirname, '../crates/sqa-docker/src/sync.cjs'), 'utf8');
@@ -82,13 +82,16 @@ test('copies everything once and then only what changed', async t => {
     assert.equal(ws.read('a file'), 'uno');
 });
 
-test('restores managed files that the lab edited or deleted', async t => {
+test('restores managed files that the lab edited, deleted or replaced', async t => {
     const ws = workspace(t);
-    await ws.sync({ a: 'one', b: 'two' });
+    const files = { a: 'one', b: 'two', c: 'three' };
+    await ws.sync(files);
     fs.writeFileSync(ws.live('a'), 'modified in the lab');
     fs.rmSync(ws.live('b'));
-    assert.deepEqual(await ws.sync({ a: 'one', b: 'two' }), ok(2, 0));
-    assert.deepEqual([ws.read('a'), ws.read('b')], ['one', 'two']);
+    fs.rmSync(ws.live('c'));
+    execFileSync('mkfifo', [ws.live('c')]);
+    assert.deepEqual(await ws.sync(files), ok(3, 0));
+    assert.deepEqual([ws.read('a'), ws.read('b'), ws.read('c')], ['one', 'two', 'three']);
 });
 
 test('copies a file again when only its executable bit changes', async t => {
@@ -120,6 +123,11 @@ test('swaps a file for a folder and back', async t => {
     assert.equal(ws.read('x/y'), 'inside');
     assert.deepEqual(await ws.sync({ x: 'file' }), ok(1, 1));
     assert.equal(ws.read('x'), 'file');
+    assert.deepEqual(await ws.sync({ 'x/a/b/c': '1', 'x/a/d': '2', 'x/e': '3' }), ok(3, 1));
+    assert.equal(ws.read('x/a/b/c'), '1');
+    assert.deepEqual(await ws.sync({ x: 'file' }), ok(1, 3));
+    assert.equal(ws.read('x'), 'file');
+    assert.deepEqual(ws.index(), ['x']);
 });
 
 test('handles more files than one pipe buffer holds', async t => {
@@ -196,15 +204,75 @@ test('an interrupted transfer changes nothing', async t => {
     assert.deepEqual(await ws.sync({ a: 'edited', b: 'new' }), ok(2, 1));
 });
 
-test('a folder with generated files that becomes a file is a conflict found before any change', {
-    todo: 'bug: sqa-container-c8u',
-}, async t => {
+test('a folder with generated files that becomes a file is a conflict found before any change', async t => {
     const ws = workspace(t);
     await ws.sync({ 'b/x': '1', k: '0' });
     ws.write('live/b/generated', 'made in the lab');
     const before = ws.snapshot();
     const result = await ws.sync({ b: 'file', k: '1', z: '2' });
     assert.equal(result.code, 1);
+    assert.deepEqual(ws.snapshot(), before);
+});
+
+for (const [conflict, tracked, change, files, foreign] of [
+    [
+        'a generated file deep in a folder that becomes a file',
+        { 'b/c/x': '1', 'b/y': '2' },
+        ws => ws.write('live/b/c/generated', 'lab'),
+        { b: 'file' },
+        'b/c/generated',
+    ],
+    ['an empty folder where a new file goes', {}, ws => fs.mkdirSync(ws.live('b')), { b: 'file' }, 'b'],
+    [
+        'an empty folder inside a folder that becomes a file',
+        { 'b/x': '1' },
+        ws => fs.mkdirSync(ws.live('b/empty')),
+        { b: 'file' },
+        'b/empty',
+    ],
+    [
+        'a tracked folder that the lab turned into a file',
+        { 'b/c/x': '1' },
+        ws => {
+            fs.rmSync(ws.live('b'), { recursive: true });
+            ws.write('live/b', 'lab');
+        },
+        { 'b/c/x': '1' },
+        'b',
+    ],
+    [
+        'a tracked file that the lab turned into a folder',
+        { a: '1' },
+        ws => {
+            fs.rmSync(ws.live('a'));
+            ws.write('live/a/generated', 'lab');
+        },
+        { a: '1' },
+        'a/generated',
+    ],
+]) {
+    test(`finds a conflict before any change: ${conflict}`, async t => {
+        const ws = workspace(t);
+        await ws.sync({ ...tracked, k: '0', old: 'x' });
+        change(ws);
+        const before = ws.snapshot();
+        const result = await ws.sync({ ...files, k: '1', z: '2' });
+        assert.equal(result.code, 1);
+        assert.ok(result.stderr.includes(`Archivo ajeno a SQA: ${foreign}\n`), result.stderr);
+        assert.deepEqual(ws.snapshot(), before);
+    });
+}
+
+test('finds a link in the way of a deletion before any change', async t => {
+    const ws = workspace(t);
+    ws.write('outside/file', 'safe');
+    await ws.sync({ a: '1', 'dir/file': 'x', keep: 'k' });
+    fs.rmSync(ws.live('dir'), { recursive: true });
+    fs.symlinkSync('../outside', ws.live('dir'));
+    const before = ws.snapshot();
+    const result = await ws.sync({ keep: 'k' });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /Enlace en el destino: live\/dir/);
     assert.deepEqual(ws.snapshot(), before);
 });
 

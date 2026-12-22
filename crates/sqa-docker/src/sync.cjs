@@ -37,21 +37,41 @@ const files = JSON.parse(read(read(4).readUInt32BE()));
 const index = '.sqa-live.json';
 const previous = new Set(fs.existsSync(index) ? JSON.parse(fs.readFileSync(index)) : []);
 const current = new Set(files.map(([name]) => name));
+const removed = new Set([...previous].filter(name => !current.has(name)));
 if (!fs.existsSync('live')) fs.mkdirSync('live');
 if (!fs.lstatSync('live').isDirectory()) throw Error('Destino live inválido');
 
+// First path at or under `name` that the removals of this sync would leave there.
+function leftover(name) {
+    const stat = statAt('live/' + name);
+    if (!stat?.isDirectory()) return stat?.isFile() && removed.has(name) ? undefined : name;
+    const entries = fs.readdirSync('live/' + name);
+    // Removals only prune the folders that they empty themselves.
+    if (!entries.length) return name;
+    for (const entry of entries) {
+        const found = leftover(name + '/' + entry);
+        if (found) return found;
+    }
+}
+
+// Every conflict must be found before the first change.
+removed.forEach(target);
 const changed = [];
 files.forEach(([name, hash, executable, size], i) => {
     const path = target(name);
     const stat = statAt(path);
-    if (stat?.isFile() && !previous.has(name)) throw Error('Archivo ajeno a SQA: ' + name);
+    let foreign = stat && (stat.isDirectory() || !previous.has(name)) && leftover(name);
+    for (let dir = dirname(name); dir !== '.'; dir = dirname(dir)) {
+        const parent = statAt('live/' + dir);
+        if (parent && !parent.isDirectory()) foreign = leftover(dir);
+    }
+    if (foreign) throw Error('Archivo ajeno a SQA: ' + foreign);
     if (!stat?.isFile() || stat.size !== size || Boolean(stat.mode & 0o111) !== executable ||
         !createHash('sha256').update(fs.readFileSync(path)).digest().equals(Buffer.from(hash)))
         changed.push(i);
 });
 console.log(JSON.stringify(changed));
 
-const removed = [...previous].filter(name => !current.has(name));
 const stage = fs.mkdtempSync('.sqa-stage-');
 try {
     for (const i of changed) {
@@ -69,7 +89,7 @@ try {
             fs.rmdirSync(dir);
         }
     }
-    if (changed.length || removed.length) {
+    if (changed.length || removed.size) {
         fs.writeFileSync(stage + '/index', JSON.stringify([...current]));
         fs.renameSync(stage + '/index', index);
     }
@@ -81,4 +101,4 @@ try {
 } finally {
     fs.rmSync(stage, { recursive: true, force: true });
 }
-console.log(removed.length);
+console.log(removed.size);

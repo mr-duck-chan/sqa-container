@@ -11,6 +11,7 @@ use sqa_container::{
     registry,
 };
 use std::{
+    fmt::Display,
     io::{self, Write},
     num::NonZeroUsize,
     path::Path,
@@ -20,10 +21,18 @@ use std::{
 fn results(project: &Path, id: Option<i64>) -> Result<()> {
     let store = ResultStore::open(project)?;
     match id {
-        Some(id) => println!("{}", store.get(id)?),
-        None => println!("{}", serde_json::to_string(&store.recent()?)?),
+        Some(id) => say(store.get(id)?)?,
+        None => say(serde_json::to_string(&store.recent()?)?)?,
     }
     Ok(())
+}
+
+/// `println!` panics when the reader closes the pipe early, as `head` does; that is not an error.
+fn say(line: impl Display) -> io::Result<()> {
+    match writeln!(io::stdout(), "{line}") {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => written,
+    }
 }
 
 fn print(output: Output<'_>) -> io::Result<()> {
@@ -213,10 +222,7 @@ async fn main() -> Result<ExitCode> {
             summary,
         } => {
             let store = ResultStore::open(&project.path)?;
-            println!(
-                "{}",
-                store.findings(file.as_deref(), severity.as_deref(), new, summary)?
-            );
+            say(store.findings(file.as_deref(), severity.as_deref(), new, summary)?)?;
             return Ok(ExitCode::SUCCESS);
         }
         Cli::Check {
@@ -236,11 +242,11 @@ async fn main() -> Result<ExitCode> {
         }
         Cli::Baseline(project) => {
             let accepted = ResultStore::open(&project.path)?.accept()?;
-            println!("aceptados={accepted}");
+            say(format_args!("aceptados={accepted}"))?;
             return Ok(ExitCode::SUCCESS);
         }
         Cli::Register(project) => {
-            println!("{}", registry::register(&project.path)?.display());
+            say(registry::register(&project.path)?.display())?;
             return Ok(ExitCode::SUCCESS);
         }
         Cli::Dashboard => {
@@ -278,7 +284,10 @@ async fn main() -> Result<ExitCode> {
         Cli::Sync(project) => {
             let manager = DockerManager::connect(&project.path).await?;
             let report = manager.sync().await?;
-            println!("copiados={} eliminados={}", report.copied, report.removed);
+            say(format_args!(
+                "copiados={} eliminados={}",
+                report.copied, report.removed
+            ))?;
             manager
         }
     };
@@ -287,11 +296,11 @@ async fn main() -> Result<ExitCode> {
         .as_ref()
         .and_then(|c| c.state.as_ref()?.status)
         .map(|s| s.to_string());
-    println!(
+    say(format_args!(
         "{} {}",
         manager.name(),
         status.as_deref().unwrap_or("ausente")
-    );
+    ))?;
     Ok(ExitCode::SUCCESS)
 }
 

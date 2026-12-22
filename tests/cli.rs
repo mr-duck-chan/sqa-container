@@ -365,7 +365,6 @@ fn state_is_private_and_a_relative_xdg_path_is_ignored() {
 }
 
 #[test]
-#[ignore = "bug: sqa-container-0jt"]
 fn a_reader_that_closes_early_does_not_cause_a_panic() {
     let sandbox = Sandbox::new("pipe");
     let db = sandbox.db(&sandbox.project());

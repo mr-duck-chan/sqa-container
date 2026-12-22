@@ -500,7 +500,7 @@ fn load_test_measures_the_project_server() {
 }
 
 #[test]
-#[ignore = "bug: sqa-container-neg"]
+#[ignore = "requires Docker with youki"]
 fn check_prints_only_summaries_when_it_installs() {
     let package = json!({"dependencies": {"is-odd": "3.0.1"}}).to_string();
     let lab = Lab::new("stdout", &[("package.json", &package)]);

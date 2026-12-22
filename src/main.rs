@@ -176,7 +176,7 @@ pub(crate) async fn install(
     // the host does not have; --ignore-scripts keeps package install scripts from running.
     let script = r#"[ -f package.json ] || exit 0
 [ "$1" = always ] || [ ! -d node_modules ] || exit 0
-exec bun install --no-save --ignore-scripts"#;
+exec bun install --no-save --ignore-scripts >&2"#;
     let mode = if always { "always" } else { "missing" };
     let args = ["-c", script, "sqa", mode].map(String::from);
     match manager.exec("sh", &args, emit).await? {

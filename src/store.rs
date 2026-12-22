@@ -102,6 +102,10 @@ impl ResultStore {
         CREATE TABLE IF NOT EXISTS findings (
             analyzer TEXT NOT NULL, file TEXT NOT NULL, line INTEGER, column INTEGER,
             severity TEXT NOT NULL, rule TEXT, message TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS baseline (
+            analyzer TEXT NOT NULL, file TEXT NOT NULL,
+            severity TEXT NOT NULL, rule TEXT, message TEXT NOT NULL
         )",
         )?;
         Ok(Self(db, Vec::new()))

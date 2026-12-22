@@ -8,6 +8,7 @@ mod store;
 pub use store::ResultStore;
 
 mod findings;
+pub use findings::{ANALYZERS, analyzer};
 
 pub mod profile;
 pub mod registry;

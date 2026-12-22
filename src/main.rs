@@ -6,7 +6,7 @@ mod watch;
 use clap::Parser;
 use cli::Cli;
 use sqa_container::{
-    Executor, Job, ResultStore, Source,
+    Executor, Job, ResultStore, Source, analyzer,
     docker::{DockerManager, LiveSync, Output, Result},
     registry,
 };
@@ -57,8 +57,8 @@ async fn run_one(
         if let Some((generation, db)) = scan {
             let summary = db.publish(&job.program, generation, code, &report.into_inner())?;
             emit(Output::Stdout(format!("{summary}\n").as_bytes()))?;
-            // Tools disagree on exit codes (Knip and audit exit 1 on warnings); errors decide.
-            return Ok(u8::from(summary["errors"] != 0));
+            // Tools disagree on exit codes (Knip and audit exit 1 on warnings); new errors decide.
+            return Ok(u8::from(summary["new_errors"] != 0));
         }
         Ok(code)
     });
@@ -128,6 +128,22 @@ fn analyzers(type_check: bool) -> Vec<Job> {
     ]
 }
 
+/// Too slow, or unrelated to the edited code, to repeat on every save.
+const NOT_WATCHED: [&str; 4] = ["audit", "test", "deps", "load"];
+
+/// `only` wins over the reduced set that `watch` runs by default.
+fn select(mut jobs: Vec<Job>, watch: bool, only: &[String], skip: &[String]) -> Vec<Job> {
+    jobs.retain(|job| {
+        let name = analyzer(&job.program).expect("analyzers() solo crea analizadores");
+        let listed = |names: &[String]| names.iter().any(|n| n == name);
+        match only.is_empty() {
+            true => !listed(skip) && !(watch && NOT_WATCHED.contains(&name)),
+            false => listed(only),
+        }
+    });
+    jobs
+}
+
 /// Start the lab, sync the project and install its dependencies, which persist in the volume.
 async fn start(manager: &DockerManager, emit: &dyn Fn(Output<'_>) -> io::Result<()>) -> Result<()> {
     manager.start().await?;
@@ -157,7 +173,7 @@ exec bun install --no-save --ignore-scripts"#;
 /// Sync and analyze once, returning the highest analyzer exit code.
 async fn check(
     path: &Path,
-    type_check: bool,
+    jobs: Vec<Job>,
     emit: &dyn Fn(Output<'_>) -> io::Result<()>,
 ) -> Result<u8> {
     let mut store = ResultStore::open(path)?;
@@ -166,7 +182,7 @@ async fn check(
     // Labs started before `start` installed dependencies, or whose volume was reset.
     install(&manager, false, emit).await?;
     let mut executor = Executor::new(&manager, NonZeroUsize::MIN).with_history()?;
-    run_all(&mut executor, analyzers(type_check), Some(&mut store), emit)
+    run_all(&mut executor, jobs, Some(&mut store), emit)
         .await?
         .1
 }
@@ -178,12 +194,13 @@ async fn main() -> Result<ExitCode> {
             project,
             file,
             severity,
+            new,
             summary,
         } => {
             let store = ResultStore::open(&project.path)?;
             println!(
                 "{}",
-                store.findings(file.as_deref(), severity.as_deref(), summary)?
+                store.findings(file.as_deref(), severity.as_deref(), new, summary)?
             );
             return Ok(ExitCode::SUCCESS);
         }
@@ -191,15 +208,21 @@ async fn main() -> Result<ExitCode> {
             project,
             watch,
             type_check,
+            only,
+            skip,
         } => {
+            let jobs = select(analyzers(type_check), watch, &only, &skip);
             if watch {
                 let store = ResultStore::open(&project.path)?;
-                watch::watch(&project.path, analyzers(type_check), Some(store)).await?;
+                watch::watch(&project.path, jobs, Some(store)).await?;
                 return Ok(ExitCode::SUCCESS);
             }
-            return Ok(ExitCode::from(
-                check(&project.path, type_check, &print).await?,
-            ));
+            return Ok(ExitCode::from(check(&project.path, jobs, &print).await?));
+        }
+        Cli::Baseline(project) => {
+            let accepted = ResultStore::open(&project.path)?.accept()?;
+            println!("aceptados={accepted}");
+            return Ok(ExitCode::SUCCESS);
         }
         Cli::Register(project) => {
             println!("{}", registry::register(&project.path)?.display());
@@ -255,4 +278,27 @@ async fn main() -> Result<ExitCode> {
         status.as_deref().unwrap_or("ausente")
     );
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_analyzers() {
+        let names = |watch, only: &[&str], skip: &[&str]| {
+            let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+            select(analyzers(false), watch, &list(only), &list(skip))
+                .iter()
+                .map(|job| analyzer(&job.program).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(false, &[], &[]).len(), 9);
+        assert_eq!(
+            names(true, &[], &["knip"]),
+            ["oxlint", "jscpd", "secretlint", "rsc"]
+        );
+        assert_eq!(names(true, &["test"], &[]), ["test"]);
+        assert!(!names(false, &[], &["load"]).contains(&"load"));
+    }
 }

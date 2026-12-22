@@ -1,5 +1,5 @@
-use clap::{Args, Parser};
-use sqa_container::{Job, Source};
+use clap::{Args, Parser, builder::PossibleValuesParser};
+use sqa_container::{ANALYZERS, Job, Source};
 use std::path::PathBuf;
 
 /// Gestiona laboratorios de calidad de código por proyecto.
@@ -18,17 +18,25 @@ pub enum Cli {
     Run(Execution),
     /// Sincroniza y ejecuta el programa al detectar cambios.
     Watch(Execution),
-    /// Sincroniza y analiza el proyecto con todos los analizadores.
+    /// Sincroniza y analiza el proyecto; falla solo por errores fuera de la línea base.
     Check {
         #[command(flatten)]
         project: Project,
-        /// Repite el análisis al cambiar el código.
+        /// Repite el análisis al cambiar el código, sin audit, test, deps ni load.
         #[arg(long)]
         watch: bool,
         /// Activa las reglas con tipos y los diagnósticos de TypeScript con tsrs.
         #[arg(long)]
         type_check: bool,
+        /// Ejecuta solo estos analizadores, separados por comas.
+        #[arg(long, value_name = "ANALIZADORES", value_delimiter = ',', value_parser = names(), conflicts_with = "skip")]
+        only: Vec<String>,
+        /// Omite estos analizadores, separados por comas.
+        #[arg(long, value_name = "ANALIZADORES", value_delimiter = ',', value_parser = names())]
+        skip: Vec<String>,
     },
+    /// Acepta los hallazgos actuales como línea base.
+    Baseline(Project),
     /// Consulta los hallazgos del último análisis válido sin conectar a Docker.
     Findings {
         #[command(flatten)]
@@ -38,6 +46,9 @@ pub enum Cli {
         file: Option<String>,
         #[arg(long, value_parser = ["error", "warning"])]
         severity: Option<String>,
+        /// Muestra solo los que no están en la línea base.
+        #[arg(long)]
+        new: bool,
         /// Devuelve solo los totales.
         #[arg(long)]
         summary: bool,
@@ -54,6 +65,10 @@ pub enum Cli {
         #[arg(long, value_name = "N", allow_negative_numbers = true)]
         id: Option<i64>,
     },
+}
+
+fn names() -> PossibleValuesParser {
+    ANALYZERS.map(|(_, name)| name).into()
 }
 
 #[derive(Args)]
@@ -114,6 +129,19 @@ mod tests {
             assert!(Cli::try_parse_from(["sqa-container", action, "--"]).is_err());
             assert!(Cli::try_parse_from(["sqa-container", action, "node"]).is_err());
         }
+    }
+
+    #[test]
+    fn parses_analyzer_lists() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["sqa-container", "check", "repo"], args].concat())
+        };
+        let Ok(Cli::Check { only, skip, .. }) = parse(&["--only", "oxlint,knip"]) else {
+            panic!()
+        };
+        assert_eq!((only, skip), (vec!["oxlint".into(), "knip".into()], vec![]));
+        assert!(parse(&["--only", "eslint"]).is_err());
+        assert!(parse(&["--only", "knip", "--skip", "load"]).is_err());
     }
 
     #[test]

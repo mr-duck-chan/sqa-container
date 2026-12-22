@@ -1,8 +1,8 @@
 use crate::{ResultStore, docker::Result};
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Deserialize)]
 struct Report {
@@ -132,18 +132,80 @@ type Row = (
     String,
 );
 
-fn analyzer(program: &str) -> Result<&'static str> {
-    match program {
-        "oxlint" => Ok("oxlint"),
-        "sqa-jscpd" => Ok("jscpd"),
-        "sqa-knip" => Ok("knip"),
-        "secretlint" => Ok("secretlint"),
-        "sqa-audit" => Ok("audit"),
-        "sqa-test" => Ok("test"),
-        "sqa-deps" => Ok("deps"),
-        "sqa-rsc" => Ok("rsc"),
-        "sqa-load" => Ok("load"),
-        _ => Err(format!("{program} no publica hallazgos").into()),
+/// Program run in the lab and the name its findings are published under.
+pub const ANALYZERS: [(&str, &str); 9] = [
+    ("oxlint", "oxlint"),
+    ("sqa-jscpd", "jscpd"),
+    ("sqa-knip", "knip"),
+    ("secretlint", "secretlint"),
+    ("sqa-audit", "audit"),
+    ("sqa-test", "test"),
+    ("sqa-deps", "deps"),
+    ("sqa-rsc", "rsc"),
+    ("sqa-load", "load"),
+];
+
+pub fn analyzer(program: &str) -> Result<&'static str> {
+    ANALYZERS
+        .iter()
+        .find(|(p, _)| *p == program)
+        .map(|(_, name)| *name)
+        .ok_or_else(|| format!("{program} no publica hallazgos").into())
+}
+
+/// Accepted findings still unmatched, by analyzer, file, severity, rule and message.
+struct Baseline(HashMap<[String; 5], usize>);
+
+impl Baseline {
+    fn load(db: &Connection) -> Result<Self> {
+        let mut query = db.prepare("SELECT analyzer,file,severity,rule,message FROM baseline")?;
+        let mut rows = query.query([])?;
+        let mut known = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let (analyzer, file, severity): (String, String, String) =
+                (row.get(0)?, row.get(1)?, row.get(2)?);
+            let (rule, message): (Option<String>, String) = (row.get(3)?, row.get(4)?);
+            let key = Self::key(&analyzer, &file, &severity, rule.as_deref(), &message);
+            *known.entry(key).or_default() += 1;
+        }
+        Ok(Self(known))
+    }
+
+    /// Lines are left out because edits elsewhere in the file move them.
+    fn key(
+        analyzer: &str,
+        file: &str,
+        severity: &str,
+        rule: Option<&str>,
+        message: &str,
+    ) -> [String; 5] {
+        let message = match analyzer {
+            "oxlint" | "knip" | "secretlint" | "audit" => message.to_owned(),
+            // These messages carry line ranges or measurements that change between runs.
+            _ => message.replace(|c: char| c.is_ascii_digit(), ""),
+        };
+        [analyzer, file, severity, rule.unwrap_or_default(), &message].map(String::from)
+    }
+
+    /// Each accepted finding covers one occurrence, so an extra copy counts as new.
+    fn is_new(
+        &mut self,
+        analyzer: &str,
+        file: &str,
+        severity: &str,
+        rule: Option<&str>,
+        message: &str,
+    ) -> bool {
+        match self
+            .0
+            .get_mut(&Self::key(analyzer, file, severity, rule, message))
+        {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                false
+            }
+            _ => true,
+        }
     }
 }
 
@@ -436,52 +498,90 @@ impl ResultStore {
                 ])?;
             }
         }
+        let mut baseline = Baseline::load(&tx)?;
         tx.commit()?;
         let total = rows.len();
         let errors = rows.iter().filter(|r| r.3 == "error").count();
+        let new_errors = rows
+            .iter()
+            .filter(|r| r.3 == "error")
+            .filter(|r| baseline.is_new(analyzer, &r.0, &r.3, r.4.as_deref(), &r.5))
+            .count();
         Ok(
             json!({"analyzer":analyzer,"generation":generation,"files":files,
-                  "total":total,"errors":errors,"warnings":total-errors}),
+                  "total":total,"errors":errors,"new_errors":new_errors,
+                  "warnings":total-errors}),
         )
+    }
+
+    /// Accept the current findings; `check` then fails only on errors missing from them.
+    pub fn accept(&mut self) -> Result<usize> {
+        let tx = self.0.transaction()?;
+        let analyzed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM analyses WHERE published IS NOT NULL)",
+            [],
+            |row| row.get(0),
+        )?;
+        if !analyzed {
+            return Err("no hay análisis que aceptar; ejecuta check primero".into());
+        }
+        tx.execute("DELETE FROM baseline", [])?;
+        let accepted = tx.execute(
+            "INSERT INTO baseline SELECT analyzer,file,severity,rule,message FROM findings",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(accepted)
     }
 
     pub fn findings(
         &self,
         file: Option<&str>,
         severity: Option<&str>,
+        new: bool,
         summary: bool,
     ) -> Result<Value> {
-        let args = params![file.map(|s| s.trim_start_matches("./")), severity];
-        let filter = " FROM findings JOIN analyses USING(analyzer)
-            WHERE (?1 IS NULL OR file=?1) AND (?2 IS NULL OR severity=?2)";
-        if summary {
-            let sql = format!(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE severity='error'),
-                (SELECT MAX(published) FROM analyses){filter}"
-            );
-            return Ok(self.0.query_row(&sql, args, |row| {
-                let total: i64 = row.get(0)?;
-                let errors: i64 = row.get(1)?;
-                let generation: Option<i64> = row.get(2)?;
-                Ok(json!({"generation":generation,"total":total,
-                    "errors":errors,"warnings":total-errors}))
-            })?);
-        }
-        let mut query = self.0.prepare(&format!(
+        // One snapshot, so a concurrent `check` or `baseline` cannot mix two states.
+        let tx = self.0.unchecked_transaction()?;
+        let mut baseline = match new {
+            true => Some(Baseline::load(&tx)?),
+            false => None,
+        };
+        let mut query = tx.prepare(
             "SELECT analyzer,file,line,column,severity,rule,message,published
-            {filter} ORDER BY file,line,column,rule,message"
-        ))?;
-        let mut rows = query.query(args)?;
-        let mut items = Vec::new();
+            FROM findings JOIN analyses USING(analyzer)
+            WHERE (?1 IS NULL OR file=?1) AND (?2 IS NULL OR severity=?2)
+            ORDER BY file,line,column,rule,message",
+        )?;
+        let mut rows = query.query(params![file.map(|s| s.trim_start_matches("./")), severity])?;
+        let (mut items, mut total, mut errors) = (Vec::new(), 0, 0);
         while let Some(row) = rows.next()? {
-            items.push(json!({
-                "analyzer": row.get::<_,String>(0)?, "file": row.get::<_,String>(1)?,
-                "line": row.get::<_,Option<u32>>(2)?, "column": row.get::<_,Option<u32>>(3)?,
-                "severity": row.get::<_,String>(4)?, "rule": row.get::<_,Option<String>>(5)?,
-                "message": row.get::<_,String>(6)?, "generation": row.get::<_,i64>(7)?,
-            }));
+            let (analyzer, file): (String, String) = (row.get(0)?, row.get(1)?);
+            let (severity, message): (String, String) = (row.get(4)?, row.get(6)?);
+            let rule: Option<String> = row.get(5)?;
+            if let Some(baseline) = &mut baseline
+                && !baseline.is_new(&analyzer, &file, &severity, rule.as_deref(), &message)
+            {
+                continue;
+            }
+            total += 1;
+            errors += usize::from(severity == "error");
+            if !summary {
+                items.push(json!({
+                    "analyzer": analyzer, "file": file,
+                    "line": row.get::<_,Option<u32>>(2)?, "column": row.get::<_,Option<u32>>(3)?,
+                    "severity": severity, "rule": rule,
+                    "message": message, "generation": row.get::<_,i64>(7)?,
+                }));
+            }
         }
-        Ok(Value::Array(items))
+        if !summary {
+            return Ok(Value::Array(items));
+        }
+        let generation: Option<i64> =
+            tx.query_row("SELECT MAX(published) FROM analyses", [], |row| row.get(0))?;
+        Ok(json!({"generation":generation,"total":total,
+            "errors":errors,"warnings":total-errors}))
     }
 }
 
@@ -500,24 +600,27 @@ mod tests {
     #[test]
     fn filters_findings_and_clears_fixed_diagnostics() -> Result<()> {
         let mut db = ResultStore::connect(Path::new(":memory:"))?;
-        assert!(db.findings(None, None, true)?["generation"].is_null());
+        assert!(db.findings(None, None, false, true)?["generation"].is_null());
         let first = db.begin("oxlint")?;
         db.publish("oxlint", first, 1, REPORT)?;
-        let warning = db.findings(Some("./a.ts"), Some("warning"), false)?;
+        let warning = db.findings(Some("./a.ts"), Some("warning"), false, false)?;
         assert_eq!(
             warning,
             json!([{"file":"a.ts","message":"debugger","severity":"warning",
             "rule":"no-debugger","line":42,"column":10,"generation":first,"analyzer":"oxlint"}])
         );
-        assert_eq!(db.findings(Some("a.ts"), Some("error"), true)?["total"], 0);
         assert_eq!(
-            db.findings(None, Some("error"), false)?[0]["message"],
+            db.findings(Some("a.ts"), Some("error"), false, true)?["total"],
+            0
+        );
+        assert_eq!(
+            db.findings(None, Some("error"), false, false)?[0]["message"],
             "Unexpected token"
         );
         let second = db.begin("oxlint")?;
         db.publish("oxlint", second, 0, CLEAN)?;
-        assert_eq!(db.findings(None, None, false)?, json!([]));
-        assert_eq!(db.findings(None, None, true)?["generation"], second);
+        assert_eq!(db.findings(None, None, false, false)?, json!([]));
+        assert_eq!(db.findings(None, None, false, true)?["generation"], second);
         Ok(())
     }
 
@@ -531,7 +634,7 @@ mod tests {
         for (code, bytes) in [(1,CLEAN),(2,CLEAN),(0,&REPORT[..30]),(0,br#"{"number_of_files":1,"diagnostics":[{"filename":"","message":"x","severity":"warning"}]}"#)] {
             let id = db.begin("oxlint")?;
             assert!(db.publish("oxlint",id,code,bytes).is_err());
-            let summary = db.findings(None,None,true)?;
+            let summary = db.findings(None,None,false, true)?;
             assert_eq!(summary["generation"],good);
             assert_eq!(summary["total"],2);
         }
@@ -554,13 +657,13 @@ mod tests {
             (summary["files"].clone(), summary["warnings"].clone()),
             (json!(2), json!(2))
         );
-        let b = db.findings(Some("b.ts"), Some("warning"), false)?;
+        let b = db.findings(Some("b.ts"), Some("warning"), false, false)?;
         assert_eq!(
             b,
             json!([{"analyzer":"jscpd","file":"b.ts","line":5,"column":3,"severity":"warning",
             "rule":"exact","message":"12 líneas duplicadas en a.ts:1-12","generation":id}])
         );
-        assert_eq!(db.findings(None, None, true)?["total"], 4);
+        assert_eq!(db.findings(None, None, false, true)?["total"], 4);
         assert!(
             db.publish("sqa-jscpd", db.begin("sqa-jscpd")?, 2, clones)
                 .is_err()
@@ -573,7 +676,7 @@ mod tests {
             0,
             br#"{"statistics":{"total":{"sources":0}},"duplicates":[]}"#,
         )?;
-        assert_eq!(db.findings(None, None, true)?["total"], 2);
+        assert_eq!(db.findings(None, None, false, true)?["total"], 2);
         Ok(())
     }
 
@@ -612,12 +715,12 @@ mod tests {
             br#"{"ran":true,"code":1}"#,
         )?;
         assert_eq!(
-            db.findings(Some("src/config.js"), None, false)?,
+            db.findings(Some("src/config.js"), None, false, false)?,
             json!([{"analyzer":"secretlint","file":"src/config.js","line":1,"column":16,
             "severity":"error","rule":"github","message":"found GitHub Token: ****","generation":1}])
         );
         assert_eq!(
-            db.findings(Some("package.json"), Some("error"), false)?,
+            db.findings(Some("package.json"), Some("error"), false, false)?,
             json!([
                 {"analyzer":"audit","file":"package.json","line":null,"column":null,"severity":"error",
                  "rule":"GHSA-35jh-r3h4-6jhm","message":"lodash <4.17.21: Command Injection (high)",
@@ -627,7 +730,7 @@ mod tests {
             ])
         );
         db.publish("sqa-test", db.begin("sqa-test")?, 0, br#"{"ran":false}"#)?;
-        assert_eq!(db.findings(None, None, true)?["total"], 6);
+        assert_eq!(db.findings(None, None, false, true)?["total"], 6);
         for (program, code, bytes) in [
             ("secretlint", 1, &br#"[]"#[..]),
             ("sqa-audit", 1, br#"{}"#),
@@ -653,7 +756,7 @@ mod tests {
             (json!("deps"), json!(1))
         );
         assert_eq!(
-            db.findings(Some("package.json"), Some("warning"), false)?[0]["line"],
+            db.findings(Some("package.json"), Some("warning"), false, false)?[0]["line"],
             12
         );
         let bad = br#"{"files":null,"findings":[{"file":"","line":null,"column":null,
@@ -687,6 +790,64 @@ mod tests {
             db.publish("secretlint", db.begin("secretlint")?, 1, secrets)?["total"],
             1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn baseline_hides_accepted_findings_and_reports_extra_ones() -> Result<()> {
+        let mut db = ResultStore::connect(Path::new(":memory:"))?;
+        assert!(db.accept().is_err());
+        let lint = |lines: &[u32]| {
+            let found: Vec<Value> = lines
+                .iter()
+                .map(|line| {
+                    json!({"filename":"a.ts","message":"m","severity":"error",
+                    "labels":[{"span":{"line":line,"column":1}}]})
+                })
+                .collect();
+            json!({"number_of_files":1,"diagnostics":found}).to_string()
+        };
+        let check = |db: &mut ResultStore, lines: &[u32]| -> Result<Value> {
+            let id = db.begin("oxlint")?;
+            db.publish("oxlint", id, 1, lint(lines).as_bytes())
+        };
+        // Without a baseline every error is new.
+        assert_eq!(check(&mut db, &[3])?["new_errors"], 1);
+        assert_eq!(db.findings(None, None, true, true)?["total"], 1);
+        assert_eq!(db.accept()?, 1);
+        // The accepted error moved down; it is still the same one.
+        let moved = check(&mut db, &[9])?;
+        assert_eq!(
+            (&moved["errors"], &moved["new_errors"]),
+            (&json!(1), &json!(0))
+        );
+        assert_eq!(db.findings(None, None, true, false)?, json!([]));
+        assert_eq!(check(&mut db, &[9, 20])?["new_errors"], 1);
+        let new = db.findings(Some("a.ts"), Some("error"), true, false)?;
+        assert_eq!(
+            (new.as_array().unwrap().len(), &new[0]["line"]),
+            (1, &json!(20))
+        );
+        assert_eq!(db.findings(None, None, false, true)?["total"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn baseline_ignores_measurements_in_messages() -> Result<()> {
+        let mut db = ResultStore::connect(Path::new(":memory:"))?;
+        let deps = |message: &str| {
+            json!({"files":null,"findings":[{"file":"package.json","line":1,"column":null,
+                "severity":"error","rule":"heavy","message":message}]})
+            .to_string()
+        };
+        let id = db.begin("sqa-deps")?;
+        db.publish("sqa-deps", id, 0, deps("next ocupa 99.9 MB").as_bytes())?;
+        db.accept()?;
+        for (message, new) in [("next ocupa 120.0 MB", 0), ("react ocupa 99.9 MB", 1)] {
+            let id = db.begin("sqa-deps")?;
+            let summary = db.publish("sqa-deps", id, 0, deps(message).as_bytes())?;
+            assert_eq!(summary["new_errors"], new, "{message}");
+        }
         Ok(())
     }
 }

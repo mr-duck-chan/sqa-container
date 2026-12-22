@@ -46,7 +46,14 @@ cargo run -- check /ruta/al/proyecto
 cargo run -- check /ruta/al/proyecto --watch
 cargo run -- check /ruta/al/proyecto --type-check
 cargo run -- check /ruta/al/proyecto --type-check --watch
+cargo run -- check /ruta/al/proyecto --only oxlint,knip
+cargo run -- check /ruta/al/proyecto --skip load,test
 ```
+
+`--only` y `--skip` aceptan los nombres de la tabla de abajo, además de `oxlint` y
+`jscpd`, y no se combinan entre sí. Con `--watch` se omiten `audit`, `test`, `deps`
+y `load`, que son lentos o no dependen del código editado; sus hallazgos anteriores
+se conservan. Para repetir alguno al guardar, nómbralo con `--only`.
 
 Por defecto, `check` ejecuta el análisis rápido. Con `--type-check`, Oxlint
 usa tsrs para activar las reglas que requieren tipos y emitir diagnósticos
@@ -79,8 +86,27 @@ salvo los de Secretlint. El alias `@/` o `~/` se busca en `src/` y luego en la r
 
 Cada analizador imprime una línea de resumen JSON con su nombre, generación,
 archivos analizados (`null` en Knip, la auditoría, las pruebas, `deps` y `load`), errores y
-advertencias. `check` termina con 1 si algún analizador publica errores o
-falla, y con 0 si solo hay advertencias.
+advertencias. `check` termina con 1 si algún analizador publica errores nuevos
+(`new_errors`) o falla, y con 0 en otro caso. Sin línea base, todos los errores son nuevos.
+
+#### Línea base
+
+En un proyecto con deuda, acepta los hallazgos del último análisis para que `check`
+falle solo por los errores que aparezcan después:
+
+```sh
+cargo run -- check /ruta/al/proyecto
+cargo run -- baseline /ruta/al/proyecto
+cargo run -- findings /ruta/al/proyecto --new
+```
+
+`baseline` reemplaza la línea base anterior y no necesita Docker. Acepta todo lo que
+muestra `findings`, incluidos los secretos; revísalo antes. Si usas `--type-check`,
+créala tras un `check --type-check`. Cada hallazgo se reconoce por analizador, archivo,
+severidad, regla y mensaje, no por línea, así que mover código no lo vuelve nuevo, pero
+renombrar el archivo sí. Si aparece otra copia idéntica en el mismo archivo, cuenta como
+nueva, aunque la línea indicada puede ser la de la copia antigua. Vuelve a ejecutar
+`baseline` tras corregir hallazgos para que no se acepten si reaparecen.
 
 Consulta los hallazgos guardados desde otra terminal, incluso sin Docker:
 
@@ -89,6 +115,7 @@ cargo run -- findings /ruta/al/proyecto
 cargo run -- findings /ruta/al/proyecto --severity error
 cargo run -- findings /ruta/al/proyecto --file src/auth.ts --severity warning
 cargo run -- findings /ruta/al/proyecto --summary
+cargo run -- findings /ruta/al/proyecto --new
 ```
 
 Los filtros se combinan y también se aplican al resumen. Cada hallazgo indica

@@ -1,5 +1,5 @@
 use crate::{
-    check, start,
+    analyzers, check, start,
     tui::{Log, Screen},
 };
 use crossterm::event::KeyCode;
@@ -43,7 +43,7 @@ struct Sample {
 
 async fn sample((path, manager): &Project) -> Sample {
     let findings = ResultStore::open(path)
-        .and_then(|store| store.findings(None, None, true))
+        .and_then(|store| store.findings(None, None, false, true))
         .map(|s| match s["generation"].is_null() {
             true => "—".into(),
             false => format!("{} E · {} W", s["errors"], s["warnings"]),
@@ -130,6 +130,11 @@ fn summary(s: &Value) -> Line<'static> {
     line.extend([
         " · ".dim(),
         paint(errors, format!("{errors} errores"), Color::Red),
+        // Accepted errors do not fail the check, so say how many of them do.
+        match count("new_errors") {
+            new if new < errors => format!(" ({new} nuevos)").into(),
+            _ => "".into(),
+        },
         " · ".dim(),
         paint(warnings, format!("{warnings} avisos"), Color::Yellow),
     ]);
@@ -355,11 +360,11 @@ async fn session(
                                 _ => {
                                     let level = profile::level(path)?;
                                     let started = Instant::now();
-                                    let code = check(path, key == 't', emit).await?;
+                                    let code = check(path, analyzers(key == 't'), emit).await?;
                                     let took = started.elapsed();
                                     if let Some(severity) = level.severity() {
                                         let found = ResultStore::open(path)?
-                                            .findings(None, severity, false)?;
+                                            .findings(None, severity, false, false)?;
                                         for f in found.as_array().into_iter().flatten() {
                                             log.borrow_mut().styled(detail(f));
                                         }

@@ -8,7 +8,7 @@ const { builtinModules } = require('node:module');
 const HEAVY = 10 * 1024 * 1024;
 const SKIP = new Set(['node_modules', 'dist', 'build', 'out', 'coverage']);
 const SOURCE = /\.(?:[cm]?[jt]sx?)$/;
-const DIRECTIVE = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*(['"])use client\1/;
+const DIRECTIVE = /^(?:\s|\/\/[^\n]*\n|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*(['"])use client\1/;
 const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"])([^'"\n]+)\1/g;
 // Hooks, event props, browser globals and context are what actually need the client.
 const CLIENT = /\buse[A-Z]\w*\s*\(|\son[A-Z]\w*=|\b(?:window|document|localStorage|sessionStorage|navigator)\b|\bcreateContext\b|^\s*export\s+(?:\*|\{[^}]*\})\s+from\b/m;

@@ -264,9 +264,7 @@ test('rsc: walks sources only, outside dependencies, builds and hidden folders',
     assert.deepEqual(await report('sqa-rsc.cjs', project(t)), { files: 0, findings: [] });
 });
 
-test('rsc: a file that starts with many block comments is read in time', {
-    todo: 'bug: sqa-container-84i',
-}, async t => {
+test('rsc: a file that starts with many block comments is read in time', async t => {
     const root = project(t, { 'types.js': `${'/** @typedef {string} A */\n'.repeat(32)}export {};\n` });
     const { signal } = await run('sqa-rsc.cjs', root, { timeout: 3000 });
     assert.equal(signal, null, 'killed after 3 s');

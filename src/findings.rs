@@ -304,6 +304,10 @@ fn knip(code: u8, stdout: &[u8]) -> Result<(Vec<Row>, Option<usize>)> {
         let file = issue["file"].as_str().filter(|f| !f.is_empty());
         let file = file.ok_or("issue de Knip sin archivo")?;
         for (kind, items) in issue.as_object().into_iter().flatten() {
+            // The file's CODEOWNERS, repeated on every row.
+            if kind == "owners" {
+                continue;
+            }
             for item in items.as_array().into_iter().flatten() {
                 // `duplicates` lists groups of names exported twice.
                 let names: Vec<&str> = match item.as_array() {
@@ -1147,7 +1151,6 @@ mod tests {
 
     /// Knip adds the owners of each file when the project has .github/CODEOWNERS.
     #[test]
-    #[ignore = "bug: sqa-container-1zf"]
     fn knip_owners_are_not_findings() -> Result<()> {
         let report = br#"{"issues":[{"file":"a.ts","owners":[{"name":"@team"},{"name":"@lead"}],
             "exports":[{"name":"unused","line":1,"col":1}]}]}"#;

@@ -19,7 +19,10 @@ use bollard::{
 };
 use futures_util::{StreamExt, TryStreamExt};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const BUILD_FILES: &[(&str, &[u8])] = &[
@@ -56,6 +59,7 @@ const BUILD_FILES: &[(&str, &[u8])] = &[
 ];
 const OWNER: &str = "sqa.project";
 const RUNTIME: &str = "youki";
+const IMAGE_ATTEMPTS: usize = 10;
 
 /// Resource use of a running lab.
 #[derive(Debug, PartialEq)]
@@ -240,10 +244,11 @@ impl DockerManager {
                 let body = bollard::body_full(context.into_inner()?.into());
                 let mut build = self.docker.build_image(options, None, Some(body));
                 while build.try_next().await?.is_some() {}
-                Ok(self
-                    .docker
-                    .inspect_image(image, None::<InspectImageOptions>)
-                    .await?)
+                Ok(retry_missing_image(|| {
+                    self.docker
+                        .inspect_image(image, None::<InspectImageOptions>)
+                })
+                .await?)
             }
             Err(e) => Err(e.into()),
         }
@@ -282,10 +287,12 @@ impl DockerManager {
                 .name(&self.name)
                 .build();
             let config = laboratory(&self.name, image);
-            self.docker
-                .create_container(Some(options), config)
-                .await?
-                .id
+            retry_missing_image(|| {
+                self.docker
+                    .create_container(Some(options.clone()), config.clone())
+            })
+            .await?
+            .id
         };
         self.docker.start_container(&id, None).await?;
         Ok(())
@@ -322,6 +329,22 @@ impl DockerManager {
             Err(error) => Err(error.into()),
         }
     }
+}
+
+/// Docker can report an image missing for an instant while another build moves its tag.
+async fn retry_missing_image<T, F>(request: impl Fn() -> F) -> std::result::Result<T, Error>
+where
+    F: Future<Output = std::result::Result<T, Error>>,
+{
+    for _ in 1..IMAGE_ATTEMPTS {
+        match request().await {
+            Err(Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => tokio::time::sleep(Duration::from_millis(50)).await,
+            other => return other,
+        }
+    }
+    request().await
 }
 
 fn image_name(node: &NodeImage) -> String {
@@ -436,9 +459,13 @@ fn scratch(name: &str) -> PathBuf {
 /// A manager whose Docker does not exist, for what must be decided before contacting it.
 #[cfg(test)]
 fn offline(project: &Path) -> DockerManager {
+    connected(project, "http://127.0.0.1:1")
+}
+
+#[cfg(test)]
+fn connected(project: &Path, address: &str) -> DockerManager {
     let (root, name) = DockerManager::project_identity(project).unwrap();
-    let docker =
-        Docker::connect_with_http("http://127.0.0.1:1", 1, bollard::API_DEFAULT_VERSION).unwrap();
+    let docker = Docker::connect_with_http(address, 10, bollard::API_DEFAULT_VERSION).unwrap();
     DockerManager { docker, root, name }
 }
 
@@ -668,4 +695,109 @@ fn usage_survives_incomplete_or_reset_counters() {
     assert_eq!(memory(Some(500), &[("inactive_file", 900)]), 0);
     assert_eq!(memory(Some(500), &[("anon", 100)]), 500);
     assert_eq!(memory(None, &[]), 0);
+}
+
+/// Starts a lab whose image is not built against a Docker that gives `replies` in order,
+/// repeating the last one. Returns the result and the requests after the build.
+#[cfg(test)]
+async fn start_after_build(
+    name: &str,
+    replies: &'static [(u16, &'static str)],
+) -> (Result<()>, Vec<String>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    const UNTIL_BUILT: [(u16, &str); 4] = [
+        (200, r#"{"Runtimes":{"youki":{"path":"youki"}}}"#),
+        (404, r#"{"message":"No such container"}"#),
+        (404, r#"{"message":"No such image"}"#),
+        (200, r#"{"stream":"built"}"#),
+    ];
+    let root = scratch(name);
+    std::fs::write(root.join(".nvmrc"), "22").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let (log, requests) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let last = replies.last().unwrap();
+        let script = UNTIL_BUILT.iter().chain(replies);
+        for (status, reply) in script.chain(std::iter::repeat(last)) {
+            let mut stream = BufReader::new(listener.accept().unwrap().0);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert_ne!(stream.read_line(&mut request).unwrap(), 0);
+            }
+            let request = request.to_lowercase();
+            let length = request
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "));
+            let mut body = vec![0; length.map_or(0, |l| l.parse().unwrap())];
+            stream.read_exact(&mut body).unwrap();
+            let line = request.lines().next().unwrap();
+            // The test may have finished already.
+            let _ = log.send(format!("{line} {}", String::from_utf8_lossy(&body)));
+            write!(
+                stream.get_mut(),
+                "HTTP/1.1 {status} -\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        }
+    });
+    let result = connected(&root, &address).start().await;
+    std::fs::remove_dir_all(root).unwrap();
+    let requests: Vec<_> = requests.try_iter().collect();
+    assert!(requests[3].contains("/build?"), "{}", requests[3]);
+    (result, requests[4..].to_vec())
+}
+
+#[cfg(test)]
+const IMAGE: (u16, &str) = (200, r#"{"Config":{"Env":["NODE_VERSION=22.14.0"]}}"#);
+#[cfg(test)]
+const NO_IMAGE: (u16, &str) = (404, r#"{"message":"No such image: sqa-lab:x"}"#);
+
+#[cfg(test)]
+#[tokio::test]
+async fn starts_while_another_build_retags_the_image() {
+    let replies = &[
+        NO_IMAGE,
+        IMAGE,
+        NO_IMAGE,
+        (201, r#"{"Id":"abc","Warnings":[]}"#),
+        (204, ""),
+    ];
+    let (result, requests) = start_after_build("retagged", replies).await;
+    result.unwrap();
+    assert_eq!(requests.len(), 5, "{requests:?}");
+    assert!(requests[4].contains("/containers/abc/start"));
+    // The id would make every later command see the lab as outdated.
+    let image = format!(r#""image":"{}""#, image_name(&node_image("22")));
+    assert!(requests[3].to_lowercase().contains(&image), "{requests:?}");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn gives_up_when_the_image_stays_missing() {
+    for (name, replies, inspections) in [
+        ("missing-inspect", &[NO_IMAGE][..], 0),
+        ("missing-create", &[IMAGE, NO_IMAGE], 1),
+    ] {
+        let (result, requests) = start_after_build(name, replies).await;
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("No such image: sqa-lab:x"), "{error}");
+        assert_eq!(requests.len(), inspections + IMAGE_ATTEMPTS, "{name}");
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn does_not_retry_other_image_errors() {
+    const BROKEN: (u16, &str) = (500, r#"{"message":"broken"}"#);
+    for (name, replies) in [
+        ("broken-inspect", &[BROKEN][..]),
+        ("broken-create", &[IMAGE, BROKEN]),
+    ] {
+        let (result, requests) = start_after_build(name, replies).await;
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("broken"), "{error}");
+        assert_eq!(requests.len(), replies.len(), "{name}");
+    }
 }

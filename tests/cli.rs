@@ -193,6 +193,18 @@ fn baseline_hides_only_what_it_accepted() {
 }
 
 #[test]
+fn baseline_does_not_accept_secrets() {
+    let sandbox = Sandbox::new("baseline-secrets");
+    let db = sandbox.db(&sandbox.project());
+    publish(&db, "oxlint", 1, &[("a.ts", 1, "error", "old")]);
+    publish(&db, "secretlint", 1, &[("a.ts", 2, "error", "found: ****")]);
+    assert_eq!(sandbox.run(&["baseline"]).stdout, b"aceptados=1\n");
+    let new = sandbox.json(&["findings", "--new"]);
+    assert_eq!(new.as_array().unwrap().len(), 1, "{new}");
+    assert_eq!(new[0]["analyzer"], "secretlint");
+}
+
+#[test]
 fn lists_and_shows_results() {
     let sandbox = Sandbox::new("results");
     assert_eq!(sandbox.json(&["results"]), json!([]));

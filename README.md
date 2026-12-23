@@ -122,12 +122,33 @@ cargo run -- findings /ruta/al/proyecto --new
 ```
 
 `baseline` reemplaza la línea base anterior y no necesita Docker. Acepta todo lo que
-muestra `findings`, incluidos los secretos; revísalo antes. Si usas `--type-check`,
+muestra `findings`, salvo los secretos; revísalo antes. Si usas `--type-check`,
 créala tras un `check --type-check`. Cada hallazgo se reconoce por analizador, archivo,
 severidad, regla y mensaje, no por línea, así que mover código no lo vuelve nuevo, pero
 renombrar el archivo sí. Si aparece otra copia idéntica en el mismo archivo, cuenta como
 nueva, aunque la línea indicada puede ser la de la copia antigua. Vuelve a ejecutar
 `baseline` tras corregir hallazgos para que no se acepten si reaparecen.
+
+Un secreto hace fallar `check` hasta que lo quites o lo excluyas, aunque una versión
+anterior de SQA lo aceptara: `findings` no guarda su valor, así que otro del mismo tipo en
+el mismo archivo parecería el aceptado. Si es un falso positivo, exclúyelo en su línea:
+
+```js
+const token = "..."; // secretlint-disable-line @secretlint/secretlint-rule-github -- ejemplo
+```
+
+La regla es `@secretlint/secretlint-rule-` más la `rule` que muestra `findings`, y el
+comentario cubre cualquier secreto de esa regla en la línea. Para excluir la línea siguiente,
+usa `secretlint-disable-next-line`; para un valor de varias líneas, como una clave privada,
+`secretlint-disable` antes y `secretlint-enable` después, con la misma regla. En comentarios
+`/* */` escribe siempre `-- motivo` tras la regla: si falta en `secretlint-enable`, el resto
+del archivo queda sin revisar.
+
+Si el archivo no admite comentarios, como un JSON, añade su ruta al `.secretlintignore` de la
+raíz del proyecto, que lo excluye entero. Empieza la ruta con `/`, o excluirás también los
+archivos con ese nombre en otras carpetas, y escapa los corchetes: `/app/\[id\]/datos.json`.
+Incluye la carpeta del build en `.gitignore`, porque el build puede copiar el valor sin el
+comentario.
 
 Consulta los hallazgos guardados desde otra terminal, incluso sin Docker:
 

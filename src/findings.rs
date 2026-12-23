@@ -159,7 +159,11 @@ struct Baseline(HashMap<[String; 5], usize>);
 
 impl Baseline {
     fn load(db: &Connection) -> Result<Self> {
-        let mut query = db.prepare("SELECT analyzer,file,severity,rule,message FROM baseline")?;
+        // Older versions saved secrets, and one masked message covers any secret of its type.
+        let mut query = db.prepare(
+            "SELECT analyzer,file,severity,rule,message FROM baseline
+            WHERE analyzer<>'secretlint'",
+        )?;
         let mut rows = query.query([])?;
         let mut known = HashMap::new();
         while let Some(row) = rows.next()? {
@@ -182,7 +186,7 @@ impl Baseline {
     ) -> [String; 5] {
         // Line ranges and measurements change between runs; names must match in full.
         let message = match analyzer {
-            "oxlint" | "knip" | "secretlint" | "audit" => message.to_owned(),
+            "oxlint" | "knip" | "audit" => message.to_owned(),
             // "12 líneas duplicadas en a.ts:1-12"
             "jscpd" => {
                 let clone = message.trim_start_matches(|c: char| c.is_ascii_digit());
@@ -539,7 +543,7 @@ impl ResultStore {
         )
     }
 
-    /// Accept the current findings; `check` then fails only on errors missing from them.
+    /// Accept the current findings but secrets; `check` then fails only on errors not accepted.
     pub fn accept(&mut self) -> Result<usize> {
         // SQLite does not wait for the write lock in a transaction that has already read.
         let tx = self
@@ -555,7 +559,8 @@ impl ResultStore {
         }
         tx.execute("DELETE FROM baseline", [])?;
         let accepted = tx.execute(
-            "INSERT INTO baseline SELECT analyzer,file,severity,rule,message FROM findings",
+            "INSERT INTO baseline SELECT analyzer,file,severity,rule,message FROM findings
+            WHERE analyzer<>'secretlint'",
             [],
         )?;
         tx.commit()?;
@@ -1542,6 +1547,33 @@ mod tests {
             publish(&mut db, "sqa-rsc", 0, &rsc.to_string())?["new_errors"],
             1
         );
+        Ok(())
+    }
+
+    /// The masked message is the same for any secret of a type, so accepting one would accept all.
+    #[test]
+    fn baseline_leaves_secrets_out() -> Result<()> {
+        let mut db = memory();
+        let secret =
+            json!([{"filePath":"/workspace/live/a.ts","messages":[{"message":"found: ****",
+            "ruleId":"github","severity":"error","loc":{"start":{"line":1,"column":0}}}]}])
+            .to_string();
+        publish(&mut db, "secretlint", 1, &secret)?;
+        assert_eq!(db.accept()?, 0);
+        let known = lint(&[("a.ts", 1, "error", "eslint(x)", "m")]);
+        publish(&mut db, "oxlint", 1, &known)?;
+        assert_eq!(db.accept()?, 1);
+        // Older versions saved them.
+        let saved = "INSERT INTO baseline SELECT analyzer,file,severity,rule,message
+            FROM findings WHERE analyzer='secretlint'";
+        for sql in ["", saved] {
+            db.0.execute_batch(sql)?;
+            assert_eq!(publish(&mut db, "secretlint", 1, &secret)?["new_errors"], 1);
+            assert_eq!(publish(&mut db, "oxlint", 1, &known)?["new_errors"], 0);
+            let new = db.findings(None, None, true, false)?;
+            assert_eq!(new.as_array().unwrap().len(), 1, "{new}");
+            assert_eq!(new[0]["analyzer"], "secretlint");
+        }
         Ok(())
     }
 

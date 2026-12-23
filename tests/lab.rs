@@ -362,6 +362,8 @@ fn fake_token() -> String {
 #[ignore = "requires Docker with youki and network"]
 fn reports_what_the_real_tools_find() {
     let secret = format!("export const token = '{}';\n", fake_token());
+    let panel =
+        "'use client';\nimport fs from 'node:fs';\nexport const x = () => window.open(fs);\n";
     let package = json!({
         "name": "fixture", "version": "1.0.0", "main": "src/index.js",
         "scripts": {"test": "test \"$FLAG\" = on"},
@@ -375,10 +377,7 @@ fn reports_what_the_real_tools_find() {
             ("src/orphan.js", "export const unused = 1;\n"),
             ("src/config.js", &secret),
             ("tests/fixture.js", &secret),
-            (
-                "src/panel.tsx",
-                "'use client';\nimport fs from 'node:fs';\nexport const x = () => window.open(fs);\n",
-            ),
+            ("src/panel.tsx", panel),
             ("components.json", r#"{"aliases":{"ui":"@/ui"}}"#),
             ("src/ui/button.js", &format!("debugger;\n{secret}")),
         ],
@@ -448,16 +447,30 @@ fn reports_what_the_real_tools_find() {
         )
     );
 
-    // Accepting everything makes the same project pass; one more error fails it again.
+    // Accepting everything makes the same project pass, except for its secrets.
+    let fails = |analyzer: &str| {
+        let output = lab.sqa("check", &["--only", analyzer]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    };
+    let new = || -> Vec<Value> {
+        let list = lab.findings(&["--new"]);
+        list.iter().map(|f| f["file"].clone()).collect()
+    };
     lab.ok("baseline", &[]);
-    lab.ok("check", &["--skip", "build,load,audit"]);
-    assert_eq!(lab.findings(&["--new"]), [] as [Value; 0]);
-    lab.write("src/other.js", &secret);
-    assert_eq!(
-        lab.sqa("check", &["--only", "secretlint"]).status.code(),
-        Some(1)
-    );
-    assert_eq!(lab.findings(&["--new"])[0]["file"], "src/other.js");
+    lab.ok("check", &["--skip", "build,load,audit,secretlint"]);
+    fails("secretlint");
+    assert_eq!(new(), ["src/config.js", "src/ui/button.js"]);
+    // The exception that the README documents.
+    let rule = "@secretlint/secretlint-rule-github";
+    let allowed = format!("/* secretlint-disable-next-line {rule} -- ejemplo */\n{secret}");
+    lab.write("src/config.js", &allowed);
+    lab.write("src/ui/button.js", &allowed);
+    lab.ok("check", &["--only", "secretlint"]);
+    assert!(new().is_empty());
+    // One more error fails it again.
+    lab.write("src/other.tsx", panel);
+    fails("rsc");
+    assert_eq!(new(), ["src/other.tsx"]);
 
     // The test script gets .env.sqa, and other analyzers keep their findings.
     let before = files("knip");

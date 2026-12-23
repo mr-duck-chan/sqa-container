@@ -6,7 +6,7 @@ use bollard::{
 use futures_util::{Stream, TryStreamExt};
 use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
+use std::{collections::HashSet, fs, path::Path};
 use tokio::io::AsyncWriteExt;
 
 pub struct SyncReport {
@@ -29,14 +29,22 @@ pub fn excluded(path: &Path) -> bool {
 
 fn manifest(root: &Path) -> Result<Vec<Entry>> {
     let mut files = Vec::new();
-    let walk = WalkBuilder::new(root)
-        .hidden(false)
-        .parents(false)
-        .ignore(false)
-        .require_git(false)
-        .filter_entry(|e| e.depth() == 0 || !excluded(Path::new(e.file_name())))
-        .build();
-    for entry in walk {
+    let walk = |inherit| {
+        WalkBuilder::new(root)
+            .hidden(false)
+            .parents(inherit)
+            .ignore(false)
+            .require_git(inherit)
+            .filter_entry(|e| e.depth() == 0 || !excluded(Path::new(e.file_name())))
+            .build()
+    };
+    // Outside git, `parents` would apply rules from as far up as the home folder.
+    let in_repo = root.ancestors().any(|dir| dir.join(".git").exists());
+    // `require_git` drops the project's own rules in submodules, so a file must pass both walks.
+    let inherited = walk(in_repo)
+        .map(|entry| Ok(entry?.into_path()))
+        .collect::<Result<HashSet<_>>>()?;
+    for entry in walk(false) {
         let entry = entry?;
         if let Some(error) = entry.error() {
             return Err(error.to_string().into());
@@ -45,6 +53,9 @@ fn manifest(root: &Path) -> Result<Vec<Entry>> {
             continue;
         }
         let path = entry.path();
+        if !inherited.contains(path) {
+            continue;
+        }
         let name = path.strip_prefix(root)?.to_str().ok_or("ruta sin UTF-8")?;
         let data = fs::read(path)?;
         #[cfg(unix)]
@@ -195,7 +206,7 @@ mod tests {
     use crate::scratch;
     use bollard::errors::Error;
     use futures_util::{FutureExt, stream};
-    use rstest::rstest;
+    use rstest::{Context, rstest};
 
     #[rstest]
     #[case(".git", true)]
@@ -283,6 +294,58 @@ mod tests {
         )?;
         fs::remove_dir_all(root)?;
         assert_eq!(found, [".ignore", "fixtures/a.json"]);
+        Ok(())
+    }
+
+    /// Syncs `repo/web`, which holds `app.js`, `key.pem` and `private/data`.
+    #[rstest]
+    #[case::repo_root(
+        &[("repo/.git/HEAD", ""), ("repo/.gitignore", "*.pem\n/web/private/\n")],
+        &["app.js"],
+    )]
+    #[case::git_file(
+        &[("repo/.git", "gitdir: elsewhere"), ("repo/.gitignore", "*.pem\n")],
+        &["app.js", "private/data"],
+    )]
+    #[case::above_the_repo(
+        &[(".gitignore", "*.pem\n"), ("repo/.git/HEAD", ""), ("repo/.gitignore", "private/\n")],
+        &["app.js", "key.pem"],
+    )]
+    #[case::outside_git(
+        &[(".gitignore", "*.pem\n"), ("repo/.gitignore", "private/\n")],
+        &["app.js", "key.pem", "private/data"],
+    )]
+    #[case::submodule_of_the_project(
+        &[
+            ("repo/.git/HEAD", ""),
+            ("repo/web/.gitignore", "*.pem\n"),
+            ("repo/web/sub/.git", "gitdir: elsewhere"),
+            ("repo/web/sub/key.pem", ""),
+        ],
+        &[".gitignore", "app.js", "private/data"],
+    )]
+    #[case::nested_repo(
+        &[
+            ("repo/.git/HEAD", ""),
+            ("repo/.gitignore", "*.pem\n"),
+            ("repo/web/.git/HEAD", ""),
+            ("repo/web/.gitignore", "private/\n"),
+        ],
+        &[".gitignore", "app.js", "key.pem"],
+    )]
+    fn manifest_applies_gitignore_up_to_the_repo_root(
+        #[context] context: Context,
+        #[case] above: &[(&str, &str)],
+        #[case] expected: &[&str],
+    ) -> Result<()> {
+        let root = scratch(&format!("manifest-{}", context.description.unwrap()));
+        names(&root, above)?;
+        let found = names(
+            &root.join("repo/web"),
+            &[("app.js", ""), ("key.pem", ""), ("private/data", "")],
+        )?;
+        fs::remove_dir_all(root)?;
+        assert_eq!(found, expected);
         Ok(())
     }
 

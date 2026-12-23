@@ -264,7 +264,8 @@ otros secretos del proyecto mediante `.gitignore` antes de sincronizar.
 Si el proyecto es una subcarpeta de un repositorio, también se aplican los
 `.gitignore` de las carpetas superiores hasta la raíz del repositorio, salvo
 dentro de los submódulos del proyecto. Si un archivo ya copiado pasa a estar
-excluido, el siguiente `sync` lo elimina del laboratorio.
+excluido, el siguiente `sync` lo elimina del laboratorio. Si las reglas excluyen
+todos los archivos del proyecto, `sync` falla y no cambia el laboratorio.
 
 El host es la fuente de los cambios. SQA restaura los archivos gestionados
 que se modifiquen en el laboratorio y solo elimina los que copió previamente.

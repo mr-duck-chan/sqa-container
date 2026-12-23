@@ -29,22 +29,25 @@ pub fn excluded(path: &Path) -> bool {
 
 fn manifest(root: &Path) -> Result<Vec<Entry>> {
     let mut files = Vec::new();
-    let walk = |inherit| {
+    let walk = |inherit, git| {
         WalkBuilder::new(root)
             .hidden(false)
             .parents(inherit)
             .ignore(false)
             .require_git(inherit)
+            .git_ignore(git)
+            .git_global(git)
+            .git_exclude(git)
             .filter_entry(|e| e.depth() == 0 || !excluded(Path::new(e.file_name())))
             .build()
     };
     // Outside git, `parents` would apply rules from as far up as the home folder.
     let in_repo = root.ancestors().any(|dir| dir.join(".git").exists());
     // `require_git` drops the project's own rules in submodules, so a file must pass both walks.
-    let inherited = walk(in_repo)
+    let inherited = walk(in_repo, true)
         .map(|entry| Ok(entry?.into_path()))
         .collect::<Result<HashSet<_>>>()?;
-    for entry in walk(false) {
+    for entry in walk(false, true) {
         let entry = entry?;
         if let Some(error) = entry.error() {
             return Err(error.to_string().into());
@@ -71,6 +74,14 @@ fn manifest(root: &Path) -> Result<Vec<Entry>> {
             executable,
             data.len(),
         ));
+    }
+    // An empty copy would wipe the lab, and then every analyzer would pass.
+    if files.is_empty()
+        && walk(false, false)
+            .flatten()
+            .any(|e| e.file_type().is_some_and(|t| t.is_file()))
+    {
+        return Err("las reglas de git excluyen todos los archivos del proyecto, revisa su .gitignore y los de las carpetas superiores".into());
     }
     Ok(files)
 }
@@ -346,6 +357,35 @@ mod tests {
         )?;
         fs::remove_dir_all(root)?;
         assert_eq!(found, expected);
+        Ok(())
+    }
+
+    /// An empty copy would wipe the lab, and every analyzer would pass.
+    #[rstest]
+    #[case::by_the_repo(&[("repo/.git/HEAD", ""), ("repo/.gitignore", "*\n")], &["app.js"], true)]
+    #[case::by_the_project(&[("repo/web/.gitignore", "*\n")], &["app.js"], true)]
+    #[case::no_files(&[("repo/.git/HEAD", ""), ("repo/.gitignore", "*\n")], &[], false)]
+    #[case::only_what_sync_skips(&[], &[".env", "node_modules/ms/index.js"], false)]
+    fn manifest_refuses_a_project_that_git_ignores_whole(
+        #[context] context: Context,
+        #[case] rules: &[(&str, &str)],
+        #[case] files: &[&str],
+        #[case] refused: bool,
+    ) -> Result<()> {
+        let root = scratch(&format!("manifest-{}", context.description.unwrap()));
+        let project = root.join("repo/web");
+        fs::create_dir_all(&project)?;
+        for (name, text) in rules {
+            fs::create_dir_all(root.join(name).parent().unwrap())?;
+            fs::write(root.join(name), text)?;
+        }
+        let files: Vec<_> = files.iter().map(|name| (*name, "")).collect();
+        let found = names(&project, &files).map_err(|error| error.to_string());
+        fs::remove_dir_all(root)?;
+        match refused {
+            true => assert!(found.unwrap_err().contains(".gitignore")),
+            false => assert_eq!(found, Ok(vec![])),
+        }
         Ok(())
     }
 

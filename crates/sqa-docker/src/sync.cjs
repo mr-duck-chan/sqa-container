@@ -40,6 +40,17 @@ const current = new Set(files.map(([name]) => name));
 const removed = new Set([...previous].filter(name => !current.has(name)));
 if (!fs.existsSync('live')) fs.mkdirSync('live');
 if (!fs.lstatSync('live').isDirectory()) throw Error('Destino live inválido');
+// A killed `start` leaves the bun.lock it wrote for `bun prune`, and the files it set aside here.
+const own = '.sqa-lock';
+if (fs.existsSync(own)) {
+    // Deleted first, so the copy never writes through a link.
+    for (const name of ['bun.lock', 'yarn.lock', ...fs.readdirSync(own)]) fs.rmSync('live/' + name, { force: true });
+    fs.cpSync(own, 'live', { recursive: true });
+    // Half a folder would pass for a whole one, so it goes in one step.
+    const done = fs.mkdtempSync('.sqa-stage-');
+    fs.renameSync(own, done + '/own');
+    fs.rmSync(done, { recursive: true });
+}
 
 // First path at or under `name` that the removals of this sync would leave there.
 function leftover(name) {

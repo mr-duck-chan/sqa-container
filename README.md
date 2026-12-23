@@ -25,11 +25,12 @@ Docker y solicita `youki` explícitamente. Si falta, el arranque falla.
 Tras arrancar, `start` (y `s` en el panel) sincroniza el proyecto y, si tiene
 `package.json`, instala sus dependencias con
 `bun install --no-save --ignore-scripts`. Bun lee los lockfiles de npm, Yarn,
-pnpm y Bun. No escribe un lockfile nuevo ni ejecuta los scripts de instalación
-de los paquetes. `node_modules` queda en el volumen del laboratorio. `check` y
-`check --watch` también instalan si falta `node_modules`, por ejemplo en un
-laboratorio creado antes de esta función. Si cambias las dependencias, repite
-`start`.
+pnpm y Bun. No deja un lockfile nuevo ni ejecuta los scripts de instalación
+de los paquetes. `node_modules` queda en el volumen del laboratorio. Después,
+`bun prune` quita de `node_modules` los paquetes que el proyecto ya no pide; si no
+puede, `start` avisa y sigue. `check` y `check --watch` también instalan si falta
+`node_modules`, por ejemplo en un laboratorio creado antes de esta función. Si
+cambias las dependencias, repite `start`.
 
 ### Analizar con Oxlint, jscpd, Knip, Secretlint y Bun
 

@@ -353,6 +353,79 @@ async fn start_installs_dependencies_only_in_the_lab() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires Docker with youki"]
+fn start_removes_the_dependencies_that_the_project_dropped() {
+    let package = |names: &[&str]| {
+        let all = json!({"ms": "2.1.3", "debug": "2.6.9", "@sqa-test/does-not-exist": "1.0.0"});
+        let listed: Value = names.iter().map(|n| (*n, all[n].clone())).collect();
+        json!({"name": "fixture", "dependencies": listed})
+    };
+    // What Bun writes on the host after each change of package.json.
+    let lock = |names: &[&str]| {
+        let mut packages = json!({
+            "ms": ["ms@2.1.3", "", {}, "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA=="],
+        });
+        if names.contains(&"debug") {
+            packages["debug"] = json!(["debug@2.6.9", "", {"dependencies": {"ms": "2.0.0"}}, "sha512-bC7ElrdJaJnPbAP+1EotYvqZsb3ecl5wi6Bfi6BJTUcNowp6cvspg0jXznRTKDjm/E7AdgFBVeAPVMNcKGsHMA=="]);
+            packages["debug/ms"] = json!([
+                "ms@2.0.0",
+                "",
+                {},
+                "sha512-Tpp60P6IUJDTuOq/5Z8cdskzJujfwqfOTkrwIwj7IRISpnkJnT6SyJ4PCPnGMoFjC9ddhal5KVIYtAt97ix05A=="
+            ]);
+        }
+        json!({"lockfileVersion": 1, "workspaces": {"": package(names)}, "packages": packages})
+            .to_string()
+    };
+    let both = ["ms", "debug"];
+    let lab = Lab::new(
+        "dropped",
+        &[
+            ("package.json", &package(&both).to_string()),
+            ("bun.lock", &lock(&both)),
+        ],
+    );
+    let resolves = |name: &str| {
+        let code = format!("require('{name}')");
+        lab.sqa("run", &["--", "node", "-e", &code])
+            .status
+            .success()
+    };
+    lab.ok("start", &[]);
+    lab.ok("run", &["--", "touch", "node_modules/ms/marker"]);
+    lab.ok("start", &[]);
+    assert!(resolves("debug"));
+    lab.ok("check", &["--only", "deps"]);
+    assert_eq!(lab.findings(&[])[0]["rule"], "duplicate-dependency");
+
+    // A failed install keeps what was there.
+    let missing = package(&["ms", "@sqa-test/does-not-exist"]);
+    lab.write("package.json", &missing.to_string());
+    lab.fails("start", &[]);
+    assert!(resolves("ms") && resolves("debug"));
+
+    lab.write("package.json", &package(&["ms"]).to_string());
+    lab.write("bun.lock", &lock(&["ms"]));
+    lab.ok("start", &[]);
+    assert!(resolves("ms") && !resolves("debug"));
+    lab.ok("check", &["--only", "deps"]);
+    assert_eq!(lab.findings(&[]), [] as [Value; 0]);
+    assert_eq!(lab.ok("run", &["--", "cat", "bun.lock"]), lock(&["ms"]));
+    // Still the first copy: nothing was installed again.
+    lab.ok("run", &["--", "test", "-e", "node_modules/ms/marker"]);
+
+    // Bun deletes the lockfile along with the last dependency.
+    lab.write("package.json", &package(&[]).to_string());
+    fs::remove_file(lab.root.join("bun.lock")).unwrap();
+    lab.ok("start", &[]);
+    assert!(!resolves("ms"));
+    assert_eq!(
+        lab.ok("run", &["--", "ls", "-A", ".", ".."]),
+        ".:\n.nvmrc\nnode_modules\npackage.json\n\n..:\n.sqa-live.json\nlive\n"
+    );
+}
+
 /// Built at run time so scanners do not report this file.
 fn fake_token() -> String {
     format!("ghp_{}", "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx")

@@ -286,3 +286,23 @@ test('deleting a file on the host that the lab turned into a folder does not blo
     assert.equal(ws.read('k'), '1');
     assert.equal(ws.read('a/generated'), 'made in the lab');
 });
+
+test('undoes the lockfile that a killed start left behind', async t => {
+    const ws = workspace(t);
+    await ws.sync({ 'package.json': '{}' });
+    ws.write('.sqa-lock/package.json', '{}');
+    ws.write('outside', 'safe');
+    fs.rmSync(ws.live('package.json'));
+    fs.symlinkSync('../outside', ws.live('package.json'));
+    ws.write('live/bun.lock', 'temporary');
+    assert.deepEqual(await ws.sync({ 'package.json': '{}', 'bun.lock': 'from the host' }), ok(1, 0));
+    assert.deepEqual([ws.read('package.json'), ws.read('bun.lock')], ['{}', 'from the host']);
+    assert.equal(fs.readFileSync(path.join(ws.root, 'outside'), 'utf8'), 'safe');
+    assert.deepEqual(fs.readdirSync(ws.root).sort(), ['.sqa-live.json', 'live', 'outside']);
+
+    // A lockfile made in the lab was set aside, so it comes back.
+    ws.write('.sqa-lock/yarn.lock', 'made in the lab');
+    ws.write('live/yarn.lock', 'temporary');
+    assert.deepEqual(await ws.sync({ 'package.json': '{}', 'bun.lock': 'from the host' }), ok(1, 0));
+    assert.equal(ws.read('yarn.lock'), 'made in the lab');
+});

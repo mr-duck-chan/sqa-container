@@ -185,7 +185,30 @@ pub(crate) async fn install(
     // the host does not have; --ignore-scripts keeps package install scripts from running.
     let script = r#"[ -f package.json ] || exit 0
 [ "$1" = always ] || [ ! -d node_modules ] || exit 0
-exec bun install --no-save --ignore-scripts >&2"#;
+exec >&2
+bun install --no-save --ignore-scripts || exit
+[ "$1" = always ] || exit 0
+# Bun keeps dropped packages, and `bun prune` only trusts a bun.lock that matches package.json.
+# Write one, then put back every file Bun may rewrite; sync.cjs does it if the lab dies before.
+own=/workspace/.sqa-lock
+prune() {
+    # `exec` left its shared lock on descriptor 3: make it exclusive, so no job sees those files.
+    flock -n 3 && stage=$(mktemp -d /workspace/.sqa-stage-XXXXXX) && mkdir "$stage/own" || return
+    for f in package.json bun.lock bun.lockb yarn.lock; do
+        [ ! -f "$f" ] || cp -p "$f" "$stage/own" || return
+    done
+    mv -T "$stage/own" "$own" || return
+    bun install --lockfile-only --save-text-lockfile --ignore-scripts --silent
+    # Bun writes no lockfile for a project without dependencies.
+    [ -f bun.lock ] || echo '{"lockfileVersion":1,"workspaces":{"":{}},"packages":{}}' > bun.lock
+    bun prune
+    status=$?
+    rm -f bun.lock yarn.lock
+    cp -p "$own"/* . && mv "$own" "$stage" && rm -r "$stage" || exit
+    return "$status"
+}
+# shortcut: if bunfig.toml stops Bun from saving a lockfile, this only warns; override it if a project needs that.
+prune || echo 'SQA: node_modules puede conservar dependencias que ya no usas'"#;
     let mode = if always { "always" } else { "missing" };
     let args = ["-c", script, "sqa", mode].map(String::from);
     match manager.exec("sh", &args, emit).await? {

@@ -206,6 +206,8 @@ Elige un proyecto con `↑`/`↓` o `j`/`k`. `s` inicia, `x` detiene y `c`
 sincroniza y ejecuta todos los analizadores de `check`, con la salida en el panel inferior. Se
 ejecuta una acción a la vez. `t` hace lo mismo que `c` con `--type-check`,
 para ver también los diagnósticos de TypeScript de tsrs. `q` sale.
+La rueda del ratón, `RePág` y `AvPág` desplazan la salida. `m` desactiva el ratón
+en el panel para que puedas seleccionar y copiar texto; púlsala otra vez para reactivarlo.
 
 Tras el resumen de `c` (`analizador · archivos · errores · avisos`, en colores, una línea por analizador), el panel
 lista cada hallazgo como `severidad archivo:línea:columna mensaje regla`,
@@ -216,8 +218,15 @@ nivel del proyecto elegido y lo guarda en
 
 ```json
 { "/ruta/al/proyecto": "all" }
-``` Si mueves o borras un proyecto, edita
-el archivo de registro para quitar su ruta.
+```
+
+`d` elimina el proyecto elegido. Pide confirmación: `s` confirma y `n` cancela.
+Borra el contenedor del laboratorio, su volumen, la ruta en el registro y el nivel
+guardado. Conserva la carpeta del proyecto y su historial SQLite.
+
+Usa `d` antes de mover o borrar la carpeta de un proyecto. Si la carpeta ya no existe
+al abrir el panel, `d` no funciona: edita el archivo de registro para quitar su ruta.
+En ese caso, el contenedor y el volumen siguen en Docker.
 
 ### Sincronizar el código
 
@@ -326,11 +335,13 @@ compatible con el proyecto y con SQA. Luego valida la versión real de la
 imagen contra ambos requisitos. Si la etiqueta no sirve, fija una versión
 compatible en `.nvmrc`. SQA no recorre todas las etiquetas del registro.
 
-Si cambia la imagen requerida, incluso al migrar desde un laboratorio
-anterior sin Bun, SQA avisa y conserva el contenedor. Para migrar, respalda
-los datos que necesites de su capa de escritura, detén el laboratorio y
-retira únicamente el contenedor. Conserva el volumen del proyecto para que
-`start` lo reutilice.
+Si cambia la imagen requerida, por ejemplo al cambiar la versión de Node o
+actualizar SQA, `start` borra el contenedor y crea otro sin pedir confirmación.
+Conserva el volumen del proyecto, pero se pierde todo lo que hubiera fuera de
+`/workspace`. Si necesitas algo de ahí, cópialo antes. `check`, `watch` y las teclas
+`s`, `c` y `t` del panel hacen lo mismo, porque también inician el laboratorio.
+`sync` y `run` no recrean el contenedor: si está activo, fallan e indican que
+requiere recreación. Ejecuta `start` para recrearlo.
 
 ## Estructura del workspace
 

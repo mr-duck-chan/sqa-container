@@ -35,7 +35,7 @@ pub enum Cli {
         #[arg(long, value_name = "ANALIZADORES", value_delimiter = ',', value_parser = names())]
         skip: Vec<String>,
     },
-    /// Acepta los hallazgos actuales como línea base.
+    /// Acepta los hallazgos actuales, salvo los secretos, como línea base.
     Baseline(Project),
     /// Consulta los hallazgos del último análisis válido sin conectar a Docker.
     Findings {
